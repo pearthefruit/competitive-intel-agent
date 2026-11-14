@@ -19,12 +19,26 @@ gemini_lock = threading.Lock()
 # ---------------------------------------------------------------------------
 # Key health tracking — skip keys that are rate-limited or quota-exhausted
 # ---------------------------------------------------------------------------
-_key_health = {}          # (provider, key_hint) -> expiry (time.monotonic)
+_key_health = {}          # (provider, key_hint, model|None) -> expiry (time.monotonic)
+_dead_models = set()      # (provider, model) that returned 404 this process — don't retry
 _health_lock = threading.Lock()
 
 _COOLDOWN_QUOTA = 3600    # 60 min — daily quota exhaustion
 _COOLDOWN_RATE = 60       # 60 sec — per-minute rate limits
 _COOLDOWN_ERROR = 120     # 2 min  — generic server errors
+
+# Real rate-limit / quota signals. Deliberately NOT a bare "rate" substring —
+# that matched "generate", "separate", "operate" in unrelated errors and put
+# healthy keys on cooldown.
+_RATE_RE = re.compile(
+    r"(?<!\d)429(?!\d)|rate[ _-]?limit|too many requests|resource[ _-]?exhausted|"
+    r"tokens per minute|requests per minute|quota",
+    re.I)
+
+
+def is_rate_limit_error(err_str):
+    """True only for genuine 429 / quota / rate-limit errors."""
+    return bool(_RATE_RE.search(err_str or ""))
 
 
 def _key_hint(key):
@@ -32,8 +46,13 @@ def _key_hint(key):
     return key[-4:] if len(key) >= 4 else "****"
 
 
-def mark_key_unhealthy(provider, key, error_str):
-    """Record a key failure with appropriate cooldown duration."""
+def mark_key_unhealthy(provider, key, error_str, model=None):
+    """Record a key failure with appropriate cooldown duration.
+
+    Pass `model` so the cooldown is scoped to that model: limits on every
+    provider here are per-model, and a zero-quota Pro model must not cool the
+    same key's Flash models.
+    """
     hint = _key_hint(key)
     err_lower = error_str.lower()
 
@@ -49,67 +68,84 @@ def mark_key_unhealthy(provider, key, error_str):
 
     expiry = time.monotonic() + cooldown
     with _health_lock:
-        _key_health[(provider, hint)] = expiry
-    print(f"[health] {provider} key ...{hint} cooled down {cooldown}s ({reason})")
+        _key_health[(provider, hint, model)] = expiry
+    print(f"[health] {provider}/{model or '*'} key ...{hint} cooled down {cooldown}s ({reason})")
 
 
-def is_key_healthy(provider, key):
-    """Check if a key is currently healthy (not in cooldown)."""
-    hint = _key_hint(key)
+def mark_model_dead(provider, model):
+    """A 404 means the id is retired — stop spending slots on it this process."""
     with _health_lock:
-        expiry = _key_health.get((provider, hint))
-    if expiry is None:
-        return True
-    if time.monotonic() >= expiry:
-        with _health_lock:
-            _key_health.pop((provider, hint), None)
-        return True
-    return False
+        _dead_models.add((provider, model))
+    print(f"[health] {provider}/{model} returned 404 — disabled until restart")
+
+
+def is_key_healthy(provider, key, model=None):
+    """Check if a key (optionally for one model) is out of cooldown."""
+    hint = _key_hint(key)
+    now = time.monotonic()
+    with _health_lock:
+        if model is not None and (provider, model) in _dead_models:
+            return False
+        for k in ((provider, hint, model), (provider, hint, None)):
+            expiry = _key_health.get(k)
+            if expiry is None:
+                continue
+            if now >= expiry:
+                _key_health.pop(k, None)
+                continue
+            return False
+    return True
 
 
 def get_health_status():
     """Return current health dict for diagnostics."""
     now = time.monotonic()
     with _health_lock:
-        return {
-            f"{p}...{h}": {"remaining_s": round(exp - now)}
-            for (p, h), exp in _key_health.items()
+        out = {
+            f"{p}/{m or '*'}...{h}": {"remaining_s": round(exp - now)}
+            for (p, h, m), exp in _key_health.items()
             if exp > now
         }
+        for p, m in _dead_models:
+            out[f"{p}/{m}"] = {"dead": True}
+        return out
 
 from db import (get_connection, get_or_create_dossier, add_dossier_analysis,
                 add_dossier_event, get_previous_key_facts, log_llm_call)
 
 
 # Provider definitions — models and endpoints per provider (ordered by capability)
+#
+# Audited + smoke-tested live 2026-10-07. Free tiers keep shrinking, so re-audit
+# (see memory: signalvault-llm-provider-config) when failures spike. What changed:
+#   - Groq retired every Llama and compound model from the free tier; 3 ids remain.
+#   - Cerebras returns HTTP 402 on every model for this account -> not in any chain.
+#   - Gemini *-pro* models have zero free-tier quota (429 on every key) -> dropped.
+#   - mistral-large / open-mistral-nemo are gone from Mistral's list.
 PROVIDER_DEFS = OrderedDict([
     ("groq", {
         "env_key": "GROQ_API_KEY",
         "url": "https://api.groq.com/openai/v1/chat/completions",
         "models": [
             "openai/gpt-oss-120b",
-            "llama-3.3-70b-versatile",
-            "qwen/qwen3.6-27b",
+            "qwen/qwen3.8-27b",
             "openai/gpt-oss-20b",
-            "groq/compound",
-            "groq/compound-mini",
-            "llama-3.1-8b-instant",
         ],
     }),
     ("cerebras", {
+        # 402 "payment required" on all models as of 2026-10-07 — kept so the
+        # entry is easy to re-enable, but no chain references it.
         "env_key": "CEREBRAS_API_KEY",
         "url": "https://api.cerebras.ai/v1/chat/completions",
         "models": [
             "gpt-oss-120b",
-            "zai-glm-4.7",
-            "gemma-4-31b",
+            "qwen-3.8-27b",
         ],
     }),
     ("mistral", {
         "env_key": "MISTRAL_API_KEY",
         "url": "https://api.mistral.ai/v1/chat/completions",
         "models": [
-            "mistral-large-latest",
             "mistral-medium-latest",
             "magistral-medium-latest",
             "mistral-small-latest",
@@ -117,127 +153,111 @@ PROVIDER_DEFS = OrderedDict([
             "ministral-14b-latest",
             "ministral-8b-latest",
             "ministral-3b-latest",
-            "open-mistral-nemo",
         ],
     }),
     ("gemini", {
         "env_key": "GEMINI_API_KEYS",
         "url": None,
         "models": [
-            "gemini-3.1-pro-preview",
-            "gemini-3.1-pro-preview-customtools",
-            "gemini-3-pro-preview",
-            "gemini-pro-latest",
-            "gemini-2.5-pro",
             "gemini-3.5-flash",
+            "gemini-3.6-flash",
             "gemini-3-flash-preview",
-            "gemini-flash-latest",
             "gemini-2.5-flash",
+            "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
-            "gemini-3.1-flash-lite-preview",
             "gemini-flash-lite-latest",
             "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
+            "gemini-3.1-flash-lite-preview",
         ],
     }),
     ("openrouter", {
         "env_key": "OPENROUTER_API_KEY",
         "url": "https://openrouter.ai/api/v1/chat/completions",
-        # OpenRouter's free tier churns hard — 14 of the previous 18 ids 404'd as of
-        # 2026-07-19. Re-audit periodically; a dead id costs a whole fallback slot.
+        # OpenRouter's free tier churns hard — re-audit; a dead id costs a slot.
+        # All ids below answered a live smoke test on 2026-10-07 (or 429'd, i.e. exist).
         "models": [
-            "nvidia/nemotron-3-ultra-550b-a55b:free",
             "nvidia/nemotron-3-super-120b-a12b:free",
-            "tencent/hy3:free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
             "google/gemma-4-31b-it:free",
             "google/gemma-4-26b-a4b-it:free",
-            "poolside/laguna-m.1:free",
-            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-            "nvidia/nemotron-3-nano-30b-a3b:free",
-            "openai/gpt-oss-20b:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "poolside/laguna-s-2.1:free",
             "poolside/laguna-xs-2.1:free",
-            "nvidia/nemotron-nano-12b-v2-vl:free",
-            "nvidia/nemotron-nano-9b-v2:free",
+            "inclusionai/ling-3.0-flash-sante:free",
+            "apodex/apodex-1.1-mini:free",
+            "dots-studio/dots-3-note-preview:free",
             # Router alias — OpenRouter picks whichever free model is currently up.
-            # Slow (~12s) but immune to model renames, so it earns the last slot.
+            # Slow and sometimes returns empty content (fails over), but immune to renames.
             "openrouter/free",
         ],
     }),
 ])
 
+# Providers whose rate limits are per organization/account, not per key: extra
+# keys add no quota there, so we rotate keys across models instead of trying
+# every key on every model (which just multiplies doomed attempts). Gemini keys
+# are separate projects, so it keeps full key fan-out.
+_PER_ORG_PROVIDERS = {"groq", "cerebras", "mistral", "openrouter"}
+
 # Provider rotation order for regular analyses (saves Gemini quota for briefings)
-REPORT_CHAIN = ["groq", "cerebras", "mistral", "gemini", "openrouter"]
+REPORT_CHAIN = ["groq", "mistral", "gemini", "openrouter"]
 
 # Gemini-first for intelligence briefings (best structured JSON output)
-BRIEFING_CHAIN = ["gemini", "groq", "cerebras", "mistral", "openrouter"]
+BRIEFING_CHAIN = ["gemini", "groq", "mistral", "openrouter"]
 
 # Lightweight chain for classification, extraction, summarization — small/fast models only
 FAST_CHAIN = {
-    "order": ["groq", "cerebras", "mistral", "gemini", "openrouter"],
+    "order": ["groq", "mistral", "gemini", "openrouter"],
     "models": {
         "groq": [
-            "llama-3.1-8b-instant",
             "openai/gpt-oss-20b",
-            "groq/compound-mini",
-            "qwen/qwen3.6-27b",
-        ],
-        # Cerebras has no small model any more (llama3.1-8b was retired); its
-        # hardware makes even the 31b fast enough for this tier.
-        "cerebras": [
-            "gemma-4-31b",
-            "zai-glm-4.7",
+            "qwen/qwen3.8-27b",
         ],
         "mistral": [
             "ministral-3b-latest",
             "ministral-8b-latest",
             "ministral-14b-latest",
-            "open-mistral-nemo",
             "mistral-small-latest",
         ],
-        # Lite models first: gemini-3.5-flash measured ~20s on a trivial prompt
-        # (vs <1s for the lites), which defeats the purpose of this tier. Kept as
-        # the last Gemini option rather than dropped.
+        # Lite models first: full flash models are slower on trivial prompts.
         "gemini": [
             "gemini-3.1-flash-lite",
             "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
             "gemini-2.5-flash-lite",
             "gemini-3.1-flash-lite-preview",
             "gemini-3.5-flash",
         ],
         "openrouter": [
-            "nvidia/nemotron-nano-9b-v2:free",
-            "nvidia/nemotron-3-nano-30b-a3b:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "nvidia/nemotron-3-super-120b-a12b:free",
+            "inclusionai/ling-3.0-flash-sante:free",
             "google/gemma-4-26b-a4b-it:free",
-            "google/gemma-4-31b-it:free",
-            "openai/gpt-oss-20b:free",
         ],
     },
 }
 
 # CHEAP_CHAIN: no Gemini — for low-value calls (labels, classification, summaries)
 CHEAP_CHAIN = {
-    "order": ["groq", "cerebras", "mistral", "openrouter"],
+    "order": ["groq", "mistral", "openrouter"],
     "models": {
-        "groq": ["llama-3.1-8b-instant", "groq/compound-mini"],
-        "cerebras": ["gemma-4-31b"],
+        "groq": ["openai/gpt-oss-20b"],
         "mistral": ["ministral-3b-latest", "ministral-8b-latest"],
         "openrouter": [
-            "nvidia/nemotron-nano-9b-v2:free",
-            "nvidia/nemotron-3-nano-30b-a3b:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "inclusionai/ling-3.0-flash-sante:free",
         ],
     },
 }
 
 
 def _expand_chain(chain):
-    """Expand a chain into a flat provider list with per-provider key exhaustion.
+    """Expand a chain into a flat (provider, model, key) attempt list.
 
-    For each provider in chain order, generates all (key, model) combinations
-    before moving to the next provider.  Within a provider, keys are
-    interleaved per model so a rate-limited key is skipped quickly:
-        provider1/model0/key0, provider1/model0/key1, provider1/model1/key0, ...
-        provider2/model0/key0, ...
+    Gemini (separate projects per key): every key is tried per model before the
+    next model, so a rate-limited key is skipped quickly.
+    Per-org providers (see _PER_ORG_PROVIDERS): one key per model, rotated across
+    models so load spreads over keys without multiplying attempts.
 
     Accepts either:
         - list of provider names (uses all models from PROVIDER_DEFS)
@@ -263,9 +283,10 @@ def _expand_chain(chain):
             continue
 
         models = model_override.get(name, defn["models"])
-        # For each model, try all keys before moving to next model
-        for model in models:
-            for key in keys:
+        per_org = name in _PER_ORG_PROVIDERS
+        for i, model in enumerate(models):
+            model_keys = [keys[i % len(keys)]] if per_org else keys
+            for key in model_keys:
                 expanded.append({
                     "name": name,
                     "url": defn["url"],
@@ -359,7 +380,114 @@ def normalize_citations(text):
     return text
 
 
-def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
+# ---------------------------------------------------------------------------
+# Response cache
+#
+# Every successful generation is recorded in `llm_cache` (keyed on a hash of the
+# prompt + json_mode). It is served back in three situations:
+#   1. Idempotent tiers (FAST_CHAIN / CHEAP_CHAIN: classification, extraction,
+#      query generation) within _CACHE_TTL_S — re-runs and evals cost nothing.
+#   2. Demo mode (SIGNALVAULT_DEMO=1): any chain, any age — a rehearsed path
+#      replays instead of calling a rate-limited provider.
+#   3. As a stale fallback when every live provider fails — never worse than
+#      raising, since the alternative is an error.
+# REPORT/BRIEFING calls are NOT replayed outside demo mode: "regenerate" must
+# actually regenerate.
+# ---------------------------------------------------------------------------
+import hashlib
+
+_CACHE_TTL_S = 7 * 86400
+
+
+def demo_mode():
+    return os.environ.get("SIGNALVAULT_DEMO", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+_VOLATILE_RE = re.compile(
+    r"\b\d+\s*(?:d|days?|hours?|hrs?|mins?|minutes?|weeks?)\s+ago\b"
+    r"|\b\d{4}-\d{2}-\d{2}(?:[T ][0-9:.+Z-]+)?"
+    r"|\s—\s(?:very stale|stale|recent|fresh)\b", re.I)
+
+
+def normalize_volatile(text):
+    """Replace dates / 'N days ago' / freshness labels so cache keys survive the passage of time."""
+    return _VOLATILE_RE.sub("<t>", text or "")
+
+
+def _cache_key(prompt, json_mode):
+    return hashlib.sha256(f"{int(bool(json_mode))}|{prompt}".encode("utf-8")).hexdigest()
+
+
+def _cache_conn():
+    conn = get_connection("intel.db")
+    conn.execute("""CREATE TABLE IF NOT EXISTS llm_cache (
+        key TEXT PRIMARY KEY, response TEXT NOT NULL, model TEXT,
+        created_at REAL NOT NULL, hits INTEGER DEFAULT 0)""")
+    return conn
+
+
+def cache_get(prompt, json_mode=False, max_age_s=None):
+    """Return (text, model) for a cached response, or None. max_age_s=None = any age."""
+    try:
+        conn = _cache_conn()
+        row = conn.execute("SELECT response, model, created_at FROM llm_cache WHERE key = ?",
+                           (_cache_key(prompt, json_mode),)).fetchone()
+        if row and (max_age_s is None or time.time() - row["created_at"] <= max_age_s):
+            conn.execute("UPDATE llm_cache SET hits = hits + 1 WHERE key = ?", (_cache_key(prompt, json_mode),))
+            conn.commit()
+            conn.close()
+            return row["response"], row["model"]
+        conn.close()
+    except Exception as e:
+        print(f"[cache] read failed (ignored): {e}")
+    return None
+
+
+def cache_put(prompt, json_mode, text, model):
+    if not text or not text.strip():
+        return
+    try:
+        conn = _cache_conn()
+        conn.execute("INSERT OR REPLACE INTO llm_cache (key, response, model, created_at, hits) VALUES (?, ?, ?, ?, 0)",
+                     (_cache_key(prompt, json_mode), text, model, time.time()))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print(f"[cache] write failed (ignored): {e}")
+
+
+def _serve_from_cache_now(chain):
+    """Whether a cache hit may short-circuit a live call for this chain."""
+    return demo_mode() or chain is FAST_CHAIN or chain is CHEAP_CHAIN
+
+
+def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False, use_cache=True):
+    """Generate text via the provider chain, with response caching (see above)."""
+    if not caller:
+        import inspect
+        frame = inspect.currentframe().f_back
+        caller = f"{Path(frame.f_code.co_filename).stem}:{frame.f_code.co_name}" if frame else "unknown"
+
+    if use_cache and _serve_from_cache_now(chain):
+        hit = cache_get(prompt, json_mode, None if demo_mode() else _CACHE_TTL_S)
+        if hit:
+            print(f"[llm] cache hit ({hit[1]})")
+            return hit[0], f"cache:{hit[1]}"
+    try:
+        text, model = _generate_text_live(prompt, timeout=timeout, chain=chain, caller=caller, json_mode=json_mode)
+    except RuntimeError:
+        if use_cache:
+            stale = cache_get(prompt, json_mode, None)
+            if stale:
+                print(f"[llm] all providers failed — serving stale cache ({stale[1]})")
+                return stale[0], f"cache:{stale[1]}"
+        raise
+    if use_cache and not json_mode:
+        cache_put(prompt, json_mode, text, model)
+    return text, model
+
+
+def _generate_text_live(prompt, timeout=60, chain=None, caller=None, json_mode=False):
     """Try providers in order until one works. Returns (text, model_name).
 
     Per-provider key exhaustion: all keys × models per provider, then next provider.
@@ -378,6 +506,7 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
 
     skipped_unhealthy = 0
     skip_providers = set()  # [C] Skip entire provider after prompt-size errors (413)
+    model_rl_hits = {}      # (provider, model) -> rate-limit count this call
 
     for p in expanded:
         key = p["_key"]
@@ -390,8 +519,13 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
         if provider in skip_providers:
             continue
 
+        # Quota walls are usually shared across keys (same model, same limits):
+        # after 3 rate-limits on one model, stop burning the remaining keys on it.
+        if model_rl_hits.get((provider, p["model"]), 0) >= 3:
+            continue
+
         # Skip keys in cooldown
-        if not is_key_healthy(provider, key):
+        if not is_key_healthy(provider, key, p["model"]):
             skipped_unhealthy += 1
             continue
 
@@ -401,7 +535,7 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
                     genai.configure(api_key=key)
                     model = genai.GenerativeModel(p["model"])
                     gen_config = {"response_mime_type": "application/json"} if json_mode else None
-                    response = model.generate_content(prompt, generation_config=gen_config)
+                    response = model.generate_content(prompt, generation_config=gen_config, request_options={"retry": None, "timeout": timeout})
                 http.close()
                 # Extract token counts from Gemini response
                 in_tok = out_tok = think_tok = cache_tok = None
@@ -435,7 +569,6 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
                         err = "empty content (HTTP 200)"
                         print(f"[llm] {model_id} (key …{key_hint}) {err} — trying next")
                         log_llm_call(provider, p["model"], key_hint, "error", error=err, caller=caller)
-                        http.close()
                         continue
                     # Extract token counts from OpenAI-compatible response
                     in_tok = out_tok = None
@@ -452,7 +585,19 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
                     _dur = int((_time.time() - _t0) * 1000)
                     print(f"[llm] {model_id} (key …{key_hint}) rate limited {_dur}ms — trying next key")
                     log_llm_call(provider, p["model"], key_hint, "rate_limited", error="429", caller=caller, duration_ms=_dur)
-                    mark_key_unhealthy(provider, key, "429")
+                    mark_key_unhealthy(provider, key, "429", model=p["model"])
+                    model_rl_hits[(provider, p["model"])] = model_rl_hits.get((provider, p["model"]), 0) + 1
+                    continue
+                elif resp.status_code == 402:
+                    # Payment required — whole provider is unusable on this account
+                    print(f"[llm] {model_id} payment required (402) — skipping all {provider} models")
+                    log_llm_call(provider, p["model"], key_hint, "error", error="HTTP 402", caller=caller)
+                    skip_providers.add(provider)
+                    continue
+                elif resp.status_code == 404:
+                    # Retired model id — don't retry it again this process
+                    log_llm_call(provider, p["model"], key_hint, "error", error="HTTP 404", caller=caller)
+                    mark_model_dead(provider, p["model"])
                     continue
                 elif resp.status_code == 413:
                     # [C] Prompt too large for this provider — skip ALL remaining entries for it
@@ -467,10 +612,11 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
                     continue
         except Exception as e:
             err_str = str(e)
-            if "429" in err_str or "quota" in err_str.lower() or "rate" in err_str.lower():
+            if is_rate_limit_error(err_str):
                 print(f"[llm] {model_id} (key …{key_hint}) rate limited — trying next key")
                 log_llm_call(provider, p["model"], key_hint, "rate_limited", error=err_str[:200], caller=caller)
-                mark_key_unhealthy(provider, key, err_str)
+                mark_key_unhealthy(provider, key, err_str, model=p["model"])
+                model_rl_hits[(provider, p["model"])] = model_rl_hits.get((provider, p["model"]), 0) + 1
             elif provider == "gemini" and ("400" in err_str or "schema" in err_str.lower() or "constraint" in err_str.lower() or "RepeatedComposite" in err_str or "thought_signature" in err_str):
                 # [B] Gemini schema error in structured output mode — retry without json_mode
                 print(f"[llm] {model_id} (key …{key_hint}) schema rejected — retrying as plain text")
@@ -479,7 +625,7 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
                     with gemini_lock:
                         genai.configure(api_key=key)
                         model = genai.GenerativeModel(p["model"])
-                        response = model.generate_content(prompt)
+                        response = model.generate_content(prompt, request_options={"retry": None, "timeout": timeout})
                     in_tok = out_tok = think_tok = cache_tok = None
                     try:
                         um = response.usage_metadata
@@ -495,9 +641,9 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
                     return response.text, model_id
                 except Exception as retry_e:
                     retry_err = str(retry_e)
-                    if "429" in retry_err or "quota" in retry_err.lower():
+                    if is_rate_limit_error(retry_err):
                         log_llm_call(provider, p["model"], key_hint, "rate_limited", error=retry_err[:200], caller=caller)
-                        mark_key_unhealthy(provider, key, retry_err)
+                        mark_key_unhealthy(provider, key, retry_err, model=p["model"])
                     else:
                         log_llm_call(provider, p["model"], key_hint, "error", error=f"schema_fallback_failed: {retry_err[:150]}", caller=caller)
             elif "413" in err_str or "too large" in err_str.lower() or "content length" in err_str.lower():
@@ -508,6 +654,10 @@ def generate_text(prompt, timeout=60, chain=None, caller=None, json_mode=False):
             else:
                 print(f"[llm] {model_id} (key …{key_hint}) failed: {e}")
                 log_llm_call(provider, p["model"], key_hint, "error", error=err_str[:200], caller=caller)
+                if re.search(r"(?<!\d)50[23](?!\d)|unavailable|overloaded|high demand", err_str, re.I):
+                    # Model-wide overload: same for every key, so back off this model
+                    mark_key_unhealthy(provider, key, err_str, model=p["model"])
+                    model_rl_hits[(provider, p["model"])] = model_rl_hits.get((provider, p["model"]), 0) + 1
             continue
 
     http.close()
@@ -614,17 +764,43 @@ def generate_json(prompt, timeout=60, chain=None, expect=None, required_keys=Non
     required_keys: keys the object must contain; a miss counts as a parse
     failure and triggers the strict retry.
 
+    Caching: only *validated* JSON is cached (a malformed response replayed from
+    cache would pin the failure), keyed on the original prompt. Replay rules are
+    the same as generate_text (idempotent tiers / demo mode / stale fallback).
+
     Returns parsed dict/list or None.
     """
-    # Attempt 1: generation with json_mode hint
-    try:
-        text, model = generate_text(prompt, timeout=timeout, chain=chain, json_mode=True)
-    except RuntimeError as e:
-        print(f"[llm] JSON generation failed — all providers down: {e}")
+    def _check(text):
+        return _validate_json_shape(_extract_json(text), expect, required_keys)
+
+    # Cache replay (validated entries only; re-validate in case shape rules changed)
+    if _serve_from_cache_now(chain):
+        hit = cache_get(prompt, True, None if demo_mode() else _CACHE_TTL_S)
+        if hit:
+            cached = _check(hit[0])
+            if cached is not None:
+                print(f"[llm] cache hit ({hit[1]})")
+                return cached
+
+    def _stale():
+        hit = cache_get(prompt, True, None)
+        if hit:
+            cached = _check(hit[0])
+            if cached is not None:
+                print(f"[llm] all providers failed — serving stale cache ({hit[1]})")
+                return cached
         return None
 
-    result = _validate_json_shape(_extract_json(text), expect, required_keys)
+    # Attempt 1: generation with json_mode hint
+    try:
+        text, model = generate_text(prompt, timeout=timeout, chain=chain, json_mode=True, use_cache=False)
+    except RuntimeError as e:
+        print(f"[llm] JSON generation failed — all providers down: {e}")
+        return _stale()
+
+    result = _check(text)
     if result is not None:
+        cache_put(prompt, True, text, model)
         return result
 
     # Parse/shape failed — log and retry with stricter instruction
@@ -641,13 +817,14 @@ def generate_json(prompt, timeout=60, chain=None, expect=None, required_keys=Non
 
     try:
         retry_prompt = prompt + "\n\nCRITICAL: Return ONLY valid JSON. No explanation, no markdown fences, no text before or after the JSON." + shape_hint
-        text2, model2 = generate_text(retry_prompt, timeout=timeout, chain=chain, json_mode=True)
+        text2, model2 = generate_text(retry_prompt, timeout=timeout, chain=chain, json_mode=True, use_cache=False)
     except RuntimeError:
         print(f"[llm] Retry also failed — all providers exhausted")
-        return None
+        return _stale()
 
-    result = _validate_json_shape(_extract_json(text2), expect, required_keys)
+    result = _check(text2)
     if result is not None:
+        cache_put(prompt, True, text2, model2)
         return result
 
     print(f"[llm] Retry from {model2} also non-JSON/wrong shape: {text2[:150]}...")
@@ -929,6 +1106,7 @@ _EXECUTIVE_SIGNALS_FACTS_PROMPT = """Extract structured executive hiring signal 
 Return a JSON object with ONLY the fields you can find evidence for. Use null for missing values.
 
 Fields to extract:
+- "current_leadership": array of objects [{{"name": "string", "title": "string", "tenure": "string", "is_founder": true/false}}] — the executives currently IN post, named anywhere in the report (CEO first if known). This is the standing roster, NOT a change: include people even when nothing has happened to them. A report describing a stable team still has a leadership roster.
 - "recent_executive_hires": array of objects [{{"name": "string", "title": "string", "date": "string", "previous_company": "string", "signal_domain": "string"}}] — each confirmed executive appointment
 - "executive_departures": array of objects [{{"name": "string", "title": "string", "date": "string"}}] — each confirmed departure
 - "open_executive_searches": array of strings — titles being actively recruited (e.g. ["VP Engineering", "Chief Data Officer"])
@@ -980,7 +1158,42 @@ def _flatten_fact_value(v):
 
 
 # Fields whose prompts intentionally return arrays of objects — never flatten
-_STRUCTURED_LIST_FIELDS = {"recent_executive_hires", "executive_departures"}
+_STRUCTURED_LIST_FIELDS = {"current_leadership", "recent_executive_hires", "executive_departures"}
+
+# Models routinely answer "no value" with a *string* rather than JSON null —
+# "null", "N/A", "TBD". Stored verbatim these read downstream as real values:
+# a briefing handed {"ceo": "null"} will state the CEO is unknown while the
+# report it cites names them, because nothing treats the string as absent.
+# Drop them at extraction so a missing fact is missing everywhere.
+# Deliberately only the *literal* spellings of JSON null. Words that state
+# uncertainty ("unknown", "not disclosed") are NOT here: those are a model
+# reporting what it found, and several prompts offer "unknown"/"unclear" as
+# valid enum answers. Dropping them would discard real information — which
+# broader sets do, at scale (a first cut here would have deleted
+# profitability='unknown' from 100 rows).
+_NULL_STRINGS = {"null", "nan", "n/a", "n.a.", "na", "tbd", ""}
+
+
+def _is_null_string(v):
+    return isinstance(v, str) and v.strip().strip('"\'').lower() in _NULL_STRINGS
+
+
+def drop_null_values(facts):
+    """Strip null-ish values — real None and the literal string spellings of it.
+
+    Applies inside lists too, so ["null"] loses the entry. An **empty list is
+    kept**: `executive_departures: []` means "we looked, nobody left", which is
+    a finding. Dropping it would make a stable company read as unanalyzed —
+    the same false absence this function exists to prevent.
+    """
+    cleaned = {}
+    for k, v in facts.items():
+        if v is None or _is_null_string(v):
+            continue
+        if isinstance(v, list):
+            v = [item for item in v if item is not None and not _is_null_string(item)]
+        cleaned[k] = v
+    return cleaned
 
 
 def normalize_fact_lists(facts):
@@ -1005,8 +1218,7 @@ def extract_key_facts(company, report_text, analysis_type=None):
     facts = generate_json(prompt, timeout=30, chain=CHEAP_CHAIN, expect="object")
 
     if isinstance(facts, dict):
-        # Clean out null values
-        return normalize_fact_lists({k: v for k, v in facts.items() if v is not None})
+        return normalize_fact_lists(drop_null_values(facts))
     return None
 
 

@@ -60,7 +60,14 @@ def _get_report_summaries(analyses):
 _IDENTITY_FIELDS = ("name", "sector", "hq_location", "ceo", "founded",
                      "headcount", "revenue", "market_cap", "website")
 
-_NA_VALUES = {"n/a", "na", "unknown", "not available", "none", ""}
+# Spellings of "no value". Models emit these as strings far more often than
+# they emit JSON null, and one that slips through here blocks the identity
+# backfill and reads to the next model as a confirmed absence — which is how
+# a briefing came to state the CEO was unknown while citing the report that
+# named them. Kept in sync with _NULL_STRINGS in agents/llm.py.
+_NA_VALUES = {"n/a", "n.a.", "na", "unknown", "not available", "not disclosed",
+              "not specified", "not applicable", "not found", "no data",
+              "none", "null", "nan", "tbd", ""}
 
 
 def _is_missing(val):

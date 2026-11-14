@@ -251,18 +251,34 @@ _LENS_CONFIG_SCHEMA = {
 }
 
 
-def build_lens_generation_prompt(name, description):
+_REVISION_SECTION = """
+
+## Revision Request
+
+An earlier draft of this lens was rejected during review. Regenerate it from
+scratch, applying this feedback:
+
+> {feedback}
+
+Treat the feedback as binding — it overrides your own judgement where they conflict.
+"""
+
+
+def build_lens_generation_prompt(name, description, feedback=None):
     """Build a prompt that generates a full lens config from a name and description.
 
     Args:
         name: Lens name (e.g. "Strategy Consulting")
         description: Natural language description of what this lens evaluates
+        feedback: Optional revision note from a rejected draft — appended as a
+                  binding constraint so "regenerate" is not just a re-roll.
 
     Returns:
         Prompt string expecting JSON output.
     """
     schema_json = json.dumps(_LENS_CONFIG_SCHEMA, indent=2)
     analyses_list = ", ".join(_AVAILABLE_ANALYSES)
+    revision = _REVISION_SECTION.format(feedback=feedback.strip()) if feedback else ""
 
     return f"""You are an expert at designing evaluation frameworks for business intelligence.
 
@@ -326,5 +342,5 @@ Return a JSON object matching this schema:
 ```json
 {schema_json}
 ```
-
+{revision}
 Return ONLY the JSON object. No explanation, no markdown fences."""

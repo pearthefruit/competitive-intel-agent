@@ -2451,20 +2451,26 @@ function closeLensBuilder() {
         overlay.remove();
     }
     _lensBuilderReturnCompany = null;
+    _lensDraft = null;
 }
+
+// The in-progress lens being reviewed. Nothing is written to the DB until
+// commitLensDraft() runs, so discarding a bad draft is free.
+var _lensDraft = null;
 
 function openLensBuilder() {
     document.querySelectorAll('.lens-dropdown').forEach(d => d.remove());
     const existing = document.querySelector('.lens-builder-overlay');
     if (existing) existing.remove();
+    _lensDraft = null;
 
     const overlay = document.createElement('div');
     overlay.className = 'niche-builder-overlay lens-builder-overlay';
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeLensBuilder(); });
 
-    overlay.innerHTML = `<div class="niche-builder-modal" style="max-width:520px">
+    overlay.innerHTML = `<div class="niche-builder-modal" id="lens-builder-modal" style="max-width:520px">
         <div class="niche-builder-header">
-            <h2>Create New Lens</h2>
+            <h2 id="lens-builder-title">Create New Lens</h2>
             <button class="icp-wizard-close" onclick="closeLensBuilder()">&times;</button>
         </div>
         <div class="niche-builder-body" id="lens-builder-body">
@@ -2477,7 +2483,7 @@ function openLensBuilder() {
                     <label>Description</label>
                     <textarea id="lb-description" rows="3" placeholder="Describe what this lens evaluates. What dimensions matter? What makes a company score high vs low?" style="width:100%;background:var(--bg-tertiary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);padding:8px;font-size:13px;resize:vertical"></textarea>
                 </div>
-                <div style="font-size:12px;color:var(--text-muted);margin-top:8px">The AI will generate scoring dimensions, weights, rubrics, and tier labels based on your description.</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:8px">The AI drafts scoring dimensions, weights, rubrics, and tier labels. You review and edit everything before it is saved.</div>
             </div>
             <div id="lens-builder-step2" style="display:none">
                 <div id="lb-config-preview"></div>
@@ -2485,7 +2491,7 @@ function openLensBuilder() {
         </div>
         <div class="niche-builder-footer" id="lens-builder-footer">
             <button class="briefing-btn" onclick="closeLensBuilder()">Cancel</button>
-            <button class="briefing-btn briefing-btn-primary" id="lb-generate-btn" onclick="generateLensConfig()">Generate Lens</button>
+            <button class="briefing-btn briefing-btn-primary" id="lb-generate-btn" onclick="generateLensConfig()">Generate Draft</button>
         </div>
     </div>`;
 
@@ -2496,66 +2502,367 @@ function openLensBuilder() {
     setTimeout(() => document.getElementById('lb-name')?.focus(), 100);
 }
 
-async function generateLensConfig() {
-    const name = document.getElementById('lb-name')?.value.trim();
-    const description = document.getElementById('lb-description')?.value.trim();
+async function generateLensConfig(feedback) {
+    const name = (_lensDraft && feedback) ? _lensDraft.name : document.getElementById('lb-name')?.value.trim();
+    const description = (_lensDraft && feedback) ? _lensDraft.description : document.getElementById('lb-description')?.value.trim();
     if (!name || !description) { showToast('Please provide a name and description', 'error'); return; }
 
     const btn = document.getElementById('lb-generate-btn');
-    btn.disabled = true;
-    btn.textContent = 'Generating...';
+    if (btn) { btn.disabled = true; btn.textContent = feedback ? 'Regenerating...' : 'Generating...'; }
+    const footer = document.getElementById('lens-builder-footer');
+    if (feedback && footer) footer.innerHTML = '<span style="font-size:12px;color:var(--text-muted)">Regenerating draft...</span>';
 
     try {
         const resp = await fetch('/api/lenses/generate', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({name, description}),
+            body: JSON.stringify({name, description, feedback: feedback || ''}),
         });
         const data = await resp.json();
-        if (!data.ok || !data.lens) {
+        if (!data.ok || !data.config) {
             showToast(data.error || 'Failed to generate lens', 'error');
-            btn.disabled = false; btn.textContent = 'Generate Lens';
+            if (feedback) { _renderLensReview(); }
+            else if (btn) { btn.disabled = false; btn.textContent = 'Generate Draft'; }
             return;
         }
 
-        const lens = data.lens;
-        const config = lens.config;
-
-        document.getElementById('lens-builder-step1').style.display = 'none';
-        document.getElementById('lens-builder-step2').style.display = 'block';
-
-        let previewHtml = `<div style="margin-bottom:12px"><strong style="color:var(--text-primary)">${escHtml(lens.name)}</strong> <span style="color:var(--text-muted);font-size:12px">(${escHtml(lens.slug)})</span></div>`;
-        previewHtml += `<div style="font-size:13px;color:var(--text-secondary);margin-bottom:12px">${escHtml(config.score_label || 'Score')}</div>`;
-
-        previewHtml += `<div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:6px">Dimensions</div>`;
-        (config.dimensions || []).forEach(d => {
-            const wPct = Math.round((d.weight || 0) * 100);
-            previewHtml += `<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;font-size:13px">
-                <span style="color:var(--text-primary);min-width:140px">${escHtml(d.label)}</span>
-                <div class="sub-score-bar" style="flex:1;height:6px"><div class="sub-score-fill" style="width:${wPct}%;background:var(--accent)"></div></div>
-                <span style="color:var(--text-muted);font-size:12px;min-width:30px">${wPct}%</span>
-            </div>`;
-        });
-
-        previewHtml += `<div style="font-size:12px;font-weight:600;color:var(--text-secondary);margin-top:12px;margin-bottom:6px">Tier Labels</div>`;
-        (config.labels || []).forEach(tier => {
-            const cc = _scoreColorClass(tier.min_score);
-            previewHtml += `<span class="score-${cc}" style="margin-right:8px;font-size:12px">&#9679; ${tier.min_score}+ ${escHtml(tier.label)}</span>`;
-        });
-
-        document.getElementById('lb-config-preview').innerHTML = previewHtml;
-        _lastCreatedLensId = lens.id;
-        if (_lensBuilderReturnCompany) {
-            document.getElementById('lens-builder-footer').innerHTML = `<button class="briefing-btn briefing-btn-primary" onclick="_finishLensBuilderAndReturn()">Use This Lens</button>`;
-        } else {
-            document.getElementById('lens-builder-footer').innerHTML = `<button class="briefing-btn" onclick="closeLensBuilder()">Close</button>`;
-        }
-
-        _cachedLenses = null;
-        showToast(`Lens "${lens.name}" created successfully`, 'success');
+        _lensDraft = {
+            name: data.name || name,
+            slug: data.slug || '',
+            description: data.description || description,
+            config: data.config,
+            warnings: data.warnings || [],
+            available: data.available_analyses || [],
+        };
+        _renderLensReview();
     } catch (e) {
         showToast('Error generating lens: ' + e.message, 'error');
-        btn.disabled = false; btn.textContent = 'Generate Lens';
+        if (feedback) { _renderLensReview(); }
+        else if (btn) { btn.disabled = false; btn.textContent = 'Generate Draft'; }
+    }
+}
+
+// ---- Review step ----
+
+function _lensWeightTotal() {
+    return (_lensDraft?.config?.dimensions || []).reduce((s, d) => s + (Number(d.weight) || 0), 0);
+}
+
+function _lensWeightTotalHtml() {
+    const total = _lensWeightTotal();
+    const pct = Math.round(total * 1000) / 10;
+    const ok = Math.abs(total - 1) <= 0.005;
+    const cls = ok ? 'lens-weight-ok' : 'lens-weight-bad';
+    const fix = ok ? '' : ' <button class="lens-btn-ghost" style="padding:2px 8px" onclick="_lensNormalizeWeights()">Normalize</button>';
+    return `<span class="lens-weight-total ${cls}" id="lb-weight-total">Weights: ${pct}%${fix}</span>`;
+}
+
+function _lensUpdateWeightTotal() {
+    const el = document.getElementById('lb-weight-total');
+    if (el) el.outerHTML = _lensWeightTotalHtml();
+}
+
+function _renderLensReview() {
+    const draft = _lensDraft;
+    if (!draft) return;
+    const cfg = draft.config;
+    const modal = document.getElementById('lens-builder-modal');
+    if (modal) modal.style.maxWidth = '720px';
+    const title = document.getElementById('lens-builder-title');
+    if (title) title.textContent = 'Review Lens';
+    document.getElementById('lens-builder-step1').style.display = 'none';
+    document.getElementById('lens-builder-step2').style.display = 'block';
+
+    let html = '';
+
+    if (draft.warnings && draft.warnings.length) {
+        html += `<div class="lens-review-warnings"><strong>Adjusted during validation</strong><ul>` +
+            draft.warnings.map(w => `<li>${escHtml(w)}</li>`).join('') + `</ul></div>`;
+    }
+
+    html += `<div class="icp-field">
+        <label>Lens Name</label>
+        <input type="text" id="lb-r-name" value="${escHtml(draft.name)}" oninput="_lensDraftSet('name', this.value)">
+    </div>
+    <div class="icp-field">
+        <label>Description</label>
+        <textarea id="lb-r-description" rows="2" oninput="_lensDraftSet('description', this.value)">${escHtml(draft.description)}</textarea>
+    </div>
+    <div class="icp-field">
+        <label>Score Label</label>
+        <input type="text" value="${escHtml(cfg.score_label || '')}" placeholder="e.g. Workforce Maturity Score" oninput="_lensCfgSet('score_label', this.value)">
+    </div>`;
+
+    html += `<div class="lens-review-section-head">
+        <h3>Dimensions</h3>
+        ${_lensWeightTotalHtml()}
+    </div>`;
+    (cfg.dimensions || []).forEach((d, i) => { html += _lensDimCardHtml(d, i); });
+    html += `<button class="lens-btn-ghost" onclick="_lensAddDimension()">+ Add dimension</button>`;
+
+    html += `<div class="lens-review-section-head"><h3>Tier Labels</h3>
+        <span style="font-size:11px;color:var(--text-muted)">min score &rarr; label</span></div>`;
+    (cfg.labels || []).forEach((t, i) => {
+        html += `<div class="lens-tier-row">
+            <input type="number" class="lens-tier-min" min="0" max="100" value="${t.min_score}" oninput="_lensTierSet(${i}, 'min_score', this.value)">
+            <input type="text" class="lens-tier-label" value="${escHtml(t.label)}" oninput="_lensTierSet(${i}, 'label', this.value)">
+            <button class="lens-dim-remove" title="Remove tier" onclick="_lensRemoveTier(${i})">&times;</button>
+        </div>`;
+    });
+    html += `<button class="lens-btn-ghost" onclick="_lensAddTier()">+ Add tier</button>`;
+
+    html += `<details class="lens-advanced"><summary>Scoring behaviour</summary>
+        ${_lensCfgFieldHtml('scoring_context', 'Scoring Context', 'Sets the persona for the scoring model.', cfg.scoring_context)}
+        ${_lensCfgFieldHtml('opportunities_label', 'Opportunities Section Label', 'e.g. Investment Opportunities, Value Creation Opportunities.', cfg.opportunities_label)}
+        ${_lensCfgFieldHtml('opportunities_framing', 'Opportunities Framing', 'What kind of opportunity the scorer should look for.', cfg.opportunities_framing)}
+        ${_lensCfgFieldHtml('scope_guidance', 'Scope Guidance', 'Cost and effort bands sized to the companies this lens evaluates. Leave blank to inherit the Big 4 default, which starts at $500K and is far too large for sub-$100M targets.', cfg.scope_guidance)}
+        ${_lensCfgFieldHtml('angle_guidance', 'Angle Guidance', 'Steers the recommended approach.', cfg.angle_guidance)}
+        ${_lensCfgFieldHtml('risk_focus', 'Risk Focus', 'Risk areas the scorer should watch for.', cfg.risk_focus)}
+    </details>`;
+
+    document.getElementById('lb-config-preview').innerHTML = html;
+
+    const footer = document.getElementById('lens-builder-footer');
+    if (footer) {
+        footer.innerHTML = `<button class="briefing-btn" onclick="_lensDiscardDraft()">Discard</button>
+            <button class="briefing-btn" onclick="_lensRegenerate()">Regenerate...</button>
+            <button class="briefing-btn briefing-btn-primary" id="lb-commit-btn" onclick="commitLensDraft()">Create Lens</button>`;
+    }
+}
+
+function _lensCfgFieldHtml(key, label, hint, value) {
+    return `<div class="icp-field">
+        <label>${escHtml(label)}</label>
+        <textarea rows="2" oninput="_lensCfgSet('${key}', this.value)">${escHtml(value || '')}</textarea>
+        <div class="lens-field-hint">${escHtml(hint)}</div>
+    </div>`;
+}
+
+function _lensDimCardHtml(d, i) {
+    const available = (_lensDraft && _lensDraft.available) || [];
+    const sources = d.sources || [];
+    const invalid = sources.length === 0;
+    const chips = available.map(a => {
+        const on = sources.indexOf(a) !== -1;
+        return `<span class="lens-source-chip${on ? ' selected' : ''}" onclick="_lensToggleSource(${i}, '${a}', this)">${escHtml(a.replace(/_/g, ' '))}</span>`;
+    }).join('');
+    const warn = invalid ? `<div class="lens-dim-warn">${_LENS_NO_SOURCE_WARNING}</div>` : '';
+    const rubricPlaceholder = '80-100: ...&#10;60-79: ...&#10;40-59: ...&#10;20-39: ...&#10;0-19: ...';
+    return `<div class="lens-dim-card${invalid ? ' lens-dim-invalid' : ''}" id="lb-dim-${i}">
+        <div class="lens-dim-row">
+            <input type="text" class="lens-dim-label" value="${escHtml(d.label || '')}" placeholder="Dimension name" oninput="_lensDimSet(${i}, 'label', this.value)">
+            <input type="number" class="lens-dim-weight" min="0" max="100" step="1" value="${Math.round((Number(d.weight) || 0) * 100)}" oninput="_lensDimSet(${i}, 'weight', this.value)">
+            <span class="lens-dim-weight-suffix">%</span>
+            <button class="lens-dim-remove" title="Remove dimension" onclick="_lensRemoveDimension(${i})">&times;</button>
+        </div>
+        <div class="lens-dim-sublabel">Evidence sources</div>
+        <div class="lens-source-chips">${chips}</div>
+        ${warn}
+        <div class="lens-dim-sublabel">Rubric &mdash; one line per score band</div>
+        <textarea class="lens-dim-rubric" placeholder="${rubricPlaceholder}" oninput="_lensDimSet(${i}, 'rubric', this.value)">${escHtml(d.rubric || '')}</textarea>
+    </div>`;
+}
+
+var _LENS_NO_SOURCE_WARNING = 'No evidence source selected — this dimension will score a flat 50 on every company.';
+
+function _lensDraftSet(field, value) {
+    if (_lensDraft) _lensDraft[field] = value;
+}
+
+function _lensCfgSet(key, value) {
+    if (_lensDraft) _lensDraft.config[key] = value;
+}
+
+function _lensDimSet(i, field, value) {
+    const dims = _lensDraft && _lensDraft.config ? _lensDraft.config.dimensions : null;
+    const d = dims ? dims[i] : null;
+    if (!d) return;
+    if (field === 'weight') {
+        d.weight = (Number(value) || 0) / 100;
+        _lensUpdateWeightTotal();
+    } else {
+        d[field] = value;
+    }
+}
+
+function _lensToggleSource(i, src, el) {
+    const dims = _lensDraft && _lensDraft.config ? _lensDraft.config.dimensions : null;
+    const d = dims ? dims[i] : null;
+    if (!d) return;
+    d.sources = d.sources || [];
+    const at = d.sources.indexOf(src);
+    if (at === -1) { d.sources.push(src); el.classList.add('selected'); }
+    else { d.sources.splice(at, 1); el.classList.remove('selected'); }
+    // Toggle the warning in place — a full re-render here would drop input focus.
+    const card = document.getElementById('lb-dim-' + i);
+    if (card) {
+        const empty = d.sources.length === 0;
+        card.classList.toggle('lens-dim-invalid', empty);
+        const existingWarn = card.querySelector('.lens-dim-warn');
+        if (empty && !existingWarn) {
+            const w = document.createElement('div');
+            w.className = 'lens-dim-warn';
+            w.textContent = _LENS_NO_SOURCE_WARNING;
+            card.querySelector('.lens-source-chips').after(w);
+        } else if (!empty && existingWarn) {
+            existingWarn.remove();
+        }
+    }
+}
+
+function _lensAddDimension() {
+    if (!_lensDraft) return;
+    _lensDraft.config.dimensions = _lensDraft.config.dimensions || [];
+    _lensDraft.config.dimensions.push({key: '', label: '', weight: 0, sources: [], rubric: ''});
+    _renderLensReview();
+}
+
+function _lensRemoveDimension(i) {
+    const dims = _lensDraft && _lensDraft.config ? _lensDraft.config.dimensions : null;
+    if (!dims) return;
+    if (dims.length <= 1) { showToast('A lens needs at least one dimension', 'error'); return; }
+    dims.splice(i, 1);
+    _renderLensReview();
+}
+
+function _lensNormalizeWeights() {
+    const dims = (_lensDraft && _lensDraft.config && _lensDraft.config.dimensions) || [];
+    if (!dims.length) return;
+    const total = _lensWeightTotal();
+    if (total <= 0) {
+        const even = Math.round(100 / dims.length) / 100;
+        dims.forEach(d => { d.weight = even; });
+    } else {
+        dims.forEach(d => { d.weight = Math.round(((Number(d.weight) || 0) / total) * 100) / 100; });
+    }
+    _renderLensReview();
+}
+
+function _lensTierSet(i, field, value) {
+    const labels = _lensDraft && _lensDraft.config ? _lensDraft.config.labels : null;
+    const t = labels ? labels[i] : null;
+    if (!t) return;
+    if (field === 'min_score') {
+        t.min_score = Math.max(0, Math.min(100, Number(value) || 0));
+    } else {
+        t.label = value;
+    }
+}
+
+function _lensAddTier() {
+    if (!_lensDraft) return;
+    _lensDraft.config.labels = _lensDraft.config.labels || [];
+    _lensDraft.config.labels.push({min_score: 0, label: ''});
+    _renderLensReview();
+}
+
+function _lensRemoveTier(i) {
+    const labels = _lensDraft && _lensDraft.config ? _lensDraft.config.labels : null;
+    if (!labels) return;
+    if (labels.length <= 1) { showToast('A lens needs at least one tier label', 'error'); return; }
+    labels.splice(i, 1);
+    _renderLensReview();
+}
+
+function _lensDiscardDraft() {
+    _lensDraft = null;
+    const modal = document.getElementById('lens-builder-modal');
+    if (modal) modal.style.maxWidth = '520px';
+    const title = document.getElementById('lens-builder-title');
+    if (title) title.textContent = 'Create New Lens';
+    const step2 = document.getElementById('lens-builder-step2');
+    const step1 = document.getElementById('lens-builder-step1');
+    if (step2) step2.style.display = 'none';
+    if (step1) step1.style.display = 'block';
+    const footer = document.getElementById('lens-builder-footer');
+    if (footer) {
+        footer.innerHTML = `<button class="briefing-btn" onclick="closeLensBuilder()">Cancel</button>
+            <button class="briefing-btn briefing-btn-primary" id="lb-generate-btn" onclick="generateLensConfig()">Generate Draft</button>`;
+    }
+}
+
+function _lensRegenerate() {
+    if (!_lensDraft) return;
+    const body = document.getElementById('lb-config-preview');
+    if (!body || document.getElementById('lb-feedback')) return;
+    const box = document.createElement('div');
+    box.className = 'icp-field';
+    box.id = 'lb-feedback-box';
+    box.style.marginBottom = '14px';
+    box.innerHTML = `<label>What should change?</label>
+        <textarea id="lb-feedback" rows="2" placeholder="e.g. drop the patents dimension, weight ops maturity higher, use SMB-sized scope bands"></textarea>
+        <div class="lens-field-hint">Regenerating replaces the whole draft. Your edits will be lost.</div>`;
+    body.prepend(box);
+    document.getElementById('lb-feedback').focus();
+    const footer = document.getElementById('lens-builder-footer');
+    if (footer) {
+        footer.innerHTML = `<button class="briefing-btn" onclick="_renderLensReview()">Cancel</button>
+            <button class="briefing-btn briefing-btn-primary" onclick="_lensSubmitRegenerate()">Regenerate</button>`;
+    }
+}
+
+function _lensSubmitRegenerate() {
+    const el = document.getElementById('lb-feedback');
+    const feedback = el ? el.value.trim() : '';
+    if (!feedback) { showToast('Describe what should change', 'error'); return; }
+    generateLensConfig(feedback);
+}
+
+async function commitLensDraft() {
+    if (!_lensDraft) return;
+    const draft = _lensDraft;
+    if (!draft.name.trim()) { showToast('Lens name is required', 'error'); return; }
+
+    const dims = draft.config.dimensions || [];
+    if (dims.filter(d => !(d.label || '').trim()).length) {
+        showToast('Every dimension needs a name', 'error');
+        return;
+    }
+    const sourceless = dims.filter(d => !(d.sources || []).length).map(d => d.label);
+    if (sourceless.length) {
+        const msg = 'These dimensions have no evidence source and will score a flat 50 on every company:'
+            + '\n\n' + sourceless.join(', ')
+            + '\n\nCreate the lens anyway?';
+        if (!confirm(msg)) return;
+    }
+    if (Math.abs(_lensWeightTotal() - 1) > 0.005) {
+        showToast('Weights must total 100% — use Normalize', 'error');
+        return;
+    }
+
+    const btn = document.getElementById('lb-commit-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating...'; }
+    try {
+        const resp = await fetch('/api/lenses', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({
+                name: draft.name.trim(),
+                slug: draft.slug,
+                description: draft.description,
+                config: draft.config,
+            }),
+        });
+        const data = await resp.json();
+        if (!data.ok || !data.lens) {
+            showToast(data.error || 'Failed to create lens', 'error');
+            if (btn) { btn.disabled = false; btn.textContent = 'Create Lens'; }
+            return;
+        }
+        _lastCreatedLensId = data.lens.id;
+        _cachedLenses = null;
+        showToast('Lens "' + data.lens.name + '" created', 'success');
+        if (_lensBuilderReturnCompany) {
+            _finishLensBuilderAndReturn();
+        } else {
+            closeLensBuilder();
+            if (_activeDossierData && typeof openDossier === 'function') {
+                openDossier(_activeDossierData.company_name);
+            }
+        }
+    } catch (e) {
+        showToast('Error creating lens: ' + e.message, 'error');
+        if (btn) { btn.disabled = false; btn.textContent = 'Create Lens'; }
     }
 }
 

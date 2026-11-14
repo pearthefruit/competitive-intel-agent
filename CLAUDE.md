@@ -10,10 +10,14 @@ A competitive intelligence platform that scrapes, classifies, and analyzes compa
 
 - **Backend:** Python, Flask, SQLite (WAL mode)
 - **Frontend:** Single-page app in vanilla JS (no framework), Jinja2 template (`web/templates/base.html`)
-- **AI:** Multi-provider rotation (Groq, Cerebras, Mistral, Gemini, OpenRouter) with automatic fallback. Three chains: `REPORT_CHAIN` (capable models), `BRIEFING_CHAIN` (Gemini-first for structured JSON), `FAST_CHAIN` (8B-14B models for classification/extraction/query generation).
+- **AI:** Multi-provider rotation (Groq, Mistral, Gemini, OpenRouter; Cerebras is 402/disabled) with automatic fallback, per-model cooldowns, and a response cache (`llm_cache`; `SIGNALVAULT_DEMO=1` replays it on every chain). Free tiers shrink fast — re-audit model ids when failures spike (see memory `signalvault-llm-provider-config`). Chains: `REPORT_CHAIN` (capable models), `BRIEFING_CHAIN` (Gemini-first for structured JSON), `FAST_CHAIN` (8B-14B models for classification/extraction/query generation).
 - **Scraping:** httpx + BeautifulSoup + trafilatura, SEC EDGAR, USPTO patents, Reddit RSS, HackerNews, YouTube transcripts, Google News RSS, Blind, TikTok (yt-dlp), 1Point3Acres
 - **ML:** scikit-learn TF-IDF for signal classification (no external API)
 - **CLI:** Click-based (`main.py`), also serves web UI via `python main.py web --port 5001`
+
+## Interview demo
+
+`demo_set.json` is the curated cast (17 companies across industries, all 8 lenses covered). `python demo_prep.py audit` shows coverage; `python demo_prep.py fill` generates anything missing (resumable, reuses reports of any age). Everything is pre-generated into the DB so the demo path needs no live LLM; set `SIGNALVAULT_DEMO=1` to also replay cached LLM output. Free-form chat stays live.
 
 ## Commands
 
@@ -32,18 +36,48 @@ All analysis commands: `collect`, `classify`, `analyze`, `financial`, `competito
 
 1. **Collect** → scrape ATS job boards → `companies` + `jobs` tables
 2. **Classify** → LLM classifies jobs (department, seniority, strategic tags) → `classifications`
-3. **Analyze** → 8 analysis agents (financial, competitors, sentiment, patents, techstack, SEO, pricing, hiring) → reports + key facts on dossier. All agents emit structured `progress_cb` events for real-time UI.
+3. **Analyze** → analysis agents (financial, competitors, sentiment, patents, techstack, SEO, pricing, hiring, ops_maturity, executive_signals, brand_ad, profile) → reports + key facts on dossier. All agents emit structured `progress_cb` events for real-time UI.
 4. **Dossier system** → analyses accumulate per company. Key facts extracted as JSON. Changes between runs detected as timeline events. Fuzzy matching (0.85 threshold) prevents duplicate dossiers.
 5. **Niche Evaluation** → after discovery + validation, lightweight financial scan of all companies (Yahoo Finance, SEC EDGAR, LLM fallback). Aggregates into market sizing charts (revenue distribution, company size, growth, geography, sectors). Runs as Phase 2.5 in the pipeline with SSE streaming.
-6. **Briefing** → hybrid algorithmic + LLM Digital Maturity Score. Algorithm computes base scores from structured data, LLM adjusts ±10 with justification, post-processing recomputes overall. Anomaly detection identifies consulting opportunities.
+6. **Briefing** → LLM-scored Digital Maturity Score against a rubric, with the overall recomputed programmatically from the sub-scores. Anomaly detection identifies consulting opportunities.
 
 ### Key Architectural Decisions
 
-- **Hybrid DMS scoring:** Deterministic algorithm first (`agents/scoring.py`), then LLM adjustment within bounds (`agents/briefing.py`). Never trusts LLM arithmetic — always recomputes.
+- **DMS scoring is fully LLM-scored** (`agents/briefing.py`), against the rubric with all available evidence; the overall is recomputed in Python from the sub-scores, because LLM arithmetic is never trusted. `agents/scoring.py` still runs, but **only** to produce the algorithmic metadata behind the info-icon audit trail (signals_used, confidence) — its scores are never shown to the model. Three earlier designs were tried and abandoned: hybrid ±10 LLM adjustment (adjusted down too aggressively), fully algorithmic multi-source (too many data gaps — missing headcount, missing patent counts, generic sector labels), and algorithmic base + upward-only LLM bonus (still hamstrung by low algorithmic floors). Don't re-propose them.
 - **Chat context management:** Three-pronged approach to prevent context overflow on small models: (1) tool result summarization via secondary LLM, (2) dynamic tool schema selection (31 tools round 1, 11 tools round 2+), (3) condensed system prompt on rounds 2+. Saves ~22K chars per round.
 - **LLM-powered discovery queries:** `_build_queries_llm()` in `agents/discover.py` uses `FAST_CHAIN` to decompose complex niche descriptions into targeted search queries. Falls back to template-based generation if LLM fails.
 - **Execution log auditability:** Discovery events include per-result metadata (title, URL, source, date) and full company details. Frontend renders as clickable links in pipeline tree mini-cards via `_richDetail` flag.
 - **Lens system** (`agents/lens.py`): Configurable evaluation frameworks with custom dimensions, weights, rubrics. Replaces hardcoded CTV scoring. Default "CTV Ad Sales" lens preserved. Prospecting module uses lens scores when available (via `_getScore()` accessor), falls back to UA fit for legacy campaigns. `scoring_lens_id` on campaigns tracks which lens was used; auto-set when companies are scored via lens endpoint.
+### Lens Creation — generate / review / commit
+
+`POST /api/lenses/generate` is **preview-only**: it drafts a config with the LLM,
+validates it, and returns it. Nothing is written. The user reviews and edits every
+field in the builder modal (per-dimension label / weight / evidence sources / rubric,
+tier labels, and the prompt-shaping keys) and then commits via `POST /api/lenses`,
+which re-validates the posted config because the client can send anything. Previously
+`generate` persisted before the user saw the draft, which made a bad generation
+permanent — there is still no delete affordance in the UI.
+
+- **`validate_lens_config()` in `agents/lens.py`** is the single validator, shared by
+  both routes and the `create_lens` chat tool. It validates each dimension's `sources`
+  against `_DISPATCH_REGISTRY` — the runtime source of truth, not the prompt's list.
+  This matters because an invented source is otherwise **silent**: `_run_analysis()`
+  returns None, no report reaches the scoring prompt, and the scoring prompt's
+  missing-report rule pins that dimension to a flat 50 / "Analysis not available" on
+  every company forever. Unknown sources are dropped and reported as warnings; a
+  dimension left with no source is flagged in the review UI and behind a confirm on
+  commit. Also: derives missing dimension keys, de-duplicates colliding keys (they
+  would overwrite each other in `sub_scores`), normalizes weights, sorts tier labels
+  descending and forces the lowest to `min_score: 0` so every score maps to a label.
+- **`unique_lens_slug()`** suffixes `-2`, `-3`... `lenses.slug` is UNIQUE, so a
+  same-named lens previously surfaced a raw IntegrityError.
+- **Regenerate with feedback**: `build_lens_generation_prompt(name, description,
+  feedback=...)` appends the rejection note as a binding constraint, so "regenerate"
+  revises rather than re-rolls.
+- Frontend: `_lensDraft` holds the uncommitted draft in `chat.js`. Structural edits
+  (add/remove dimension or tier, normalize) re-render; text and chip edits mutate the
+  draft in place so inputs never lose focus.
+
 - **Niche evaluation** (`agents/niche_eval.py`): Bottom-up market sizing from discovered companies. Lightweight financial scan (Yahoo Finance + SEC EDGAR + LLM fallback for private companies) runs in parallel via ThreadPoolExecutor(5). Aggregates into revenue distribution, company size breakdown, growth signals, geography, and sector charts. Stored as `niche_eval_json` on campaigns. Per-company snapshots cached as `financial_snapshot_json` on dossiers for reuse in full research.
 - **Three-tier signal assignment**: (1) TF-IDF keyword classifier (`agents/signals_classify.py`) — scikit-learn bigrams, thread titles weighted 3x, auto-assigns high-confidence matches, learns organically from user assignments. (2) LLM batches of 10 for remaining unassigned. (3) Review queue with suggestions, undo, searchable thread dropdown, "+ New thread".
 - **Signal pruning** (`POST /api/signals/prune`): SequenceMatcher >=85% title similarity deduplication. Keeps earliest signal, marks dupes as noise (recoverable), transfers thread links to survivor.
@@ -57,7 +91,7 @@ All analysis commands: `collect`, `classify`, `analyze`, `financial`, `competito
 
 ### Agent Source Memory (RAG)
 
-**Status:** BUILT (2026-05-19); source-of-record overhaul 2026-07-12 — 10-K section capture fixed (was silently broken: 5MB cap + dead anchor parsing meant zero 10-Ks ever indexed), `source_type` canonicalized (`CANONICAL_SOURCE_TYPES` in source_capture.py; publisher names → `metadata.publisher`; migration `migrate_source_types.py`), chat is retrieval-first over captured sources with `[¹](source:ID)` citations, and captured 10-Ks auto-bridge into the Documents module (`ensure_filing_document` in db.py, `file_type='sec_filing'`).
+**Status:** BUILT (2026-05-19); source-of-record overhaul 2026-07-12 — 10-K section capture fixed (was silently broken: 5MB cap + dead anchor parsing meant zero 10-Ks ever indexed), `source_type` canonicalized (`CANONICAL_SOURCE_TYPES` in source_capture.py; publisher names → `metadata.publisher`; migration `migrate_source_types.py`), chat is retrieval-first over captured sources (answers are plain prose — inline `(source:ID)` citation links are dead, see below), and captured 10-Ks auto-bridge into the Documents module (`ensure_filing_document` in db.py, `file_type='sec_filing'`).
 
 A source capture + embedding layer scoped to the Research module. Agents save raw source content at run time; users interrogate it via "Source Mode" chat in the right pane.
 
@@ -66,6 +100,7 @@ A source capture + embedding layer scoped to the Research module. Agents save ra
 - **Embeddings:** MiniLM, SQLite BLOBs, numpy flat search. Short sources (<600 words) stored as single chunk; 10-Ks section-indexed.
 - **Dedup:** by source identity (10-K: company+fiscal_year; 8-K: accession_number; other: URL hash)
 - **Chat:** `search_sources` tool, scoped to one company. Source Mode suppresses all other agent tools.
+- **No inline citation links for stored sources — answers are plain prose.** Models routinely emitted malformed markdown for them (full-width brackets `【¹](source:4379)】`, doubled parens) that rendered as visible junk, and parsing model output was the wrong place for traceability. Instead `search_sources` emits a `sources_used` progress event with the ids it actually returned, and the Sources pane pins them under "Relevant Sources" — the real retrieval set, not a post-hoc re-rank, and unbreakable by formatting. Reference point is n8n's "chat with the docs". **This is enforced in three places that must agree:** the full system prompt, the *condensed* prompt used on rounds 2+ (`prompts/chat.py` — it contradicted the full prompt and ordered `[¹](source:ID)` citations, which is why malformed links kept appearing), and the `search_sources` tool result itself in `agents/chat.py`, which must never hand the model a pre-built markdown link — a link in the tool output reads as a template and gets copied. Tool results carry `(source #ID · URL)` as plain text. `[¹](url)` citations remain correct for live web results and inside generated reports.
 - **UI:** Sources tab in Research right pane → "Chat with these sources" → Source Mode header banner
 - **Capture coverage:** all seven analysis agents call `capture_and_embed` — financial, sentiment, competitors, patents, techstack, seo, pricing — plus hiring via `_capture_hiring_sources()` in `analyze.py`. (The old "Phase 2 sentiment / Phase 3 competitors TODO" note was stale; both have been wired for some time.)
 - **Retrieval diversity** (`_select_diverse` in `source_capture.py`): chunk counts are wildly uneven by source type — a 10-K averages ~160 chunks, a news article or patent exactly 1. Flat top-k ranking therefore returned **2.3 documents / 1.9 source types on average, with 6.5 of 8 slots from a single document** (measured over 10 real queries across HPE/Oracle/Mastercard/DocuSign/Dave/StubHub); in 5 of 10 cases all 8 slots came from one document. `MAX_CHUNKS_PER_DOC = 3` / `MAX_CHUNKS_PER_SECTION = 2` raise that to **4.5 docs / 3.3 types** for 0.023 of mean cosine (0.493 → 0.470). Thresholding happens *before* selection, and unfilled slots backfill from capped-out chunks, so the caps reshape ranking without ever shrinking the result. Where a company's corpus is genuinely one document the caps correctly change nothing — that is a coverage problem, not a ranking one.
@@ -237,8 +272,6 @@ Five-tab intelligence monitoring workspace: Signals -> Threads -> Narratives -> 
 - **Thread naming and dedup**: titles too generic (e.g. "Labor Market Trends" duplicated); fuzzy dedup misses same-domain near-dupes
 - **Keyboard nav — `e` key**: edit signal body in Global Signals module (all other keys built)
 - **Documents module bug fixes**: module is functional but buggy (2026-05-24)
-- **Source RAG Phase 2**: sentiment agent (Reddit, Blind, news)
-- **Source RAG Phase 3**: competitors agent
 - **Temporal analysis smarts**: Skip same-day comparisons, compare against oldest analysis for long-term trends, minimum 24h gap before flagging changes
 - **Multi-source job collection**: Multiple ATS boards per company
 - **Briefing diff view**: Side-by-side comparison between analysis runs

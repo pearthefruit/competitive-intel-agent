@@ -195,56 +195,30 @@ def _gemini_response_to_openai(response):
 # --- Chat LLM with multi-provider support ---
 
 CHAT_PROVIDERS = [
+    # Audited + smoke-tested 2026-10-07. Gemini *-pro* models have zero free quota; Cerebras is 402 (payment required); Groq's Llama/compound models were retired.
     # --- Gemini (primary — best quality, native function calling) ---
     {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-2.5-flash"},
     {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3-flash-preview"},
-    {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-2.5-pro"},
-    {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3.1-pro-preview"},
+    {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3.5-flash"},
+    {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3.6-flash"},
     {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-2.5-flash-lite"},
-    {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3.1-flash-lite-preview"},
-    # --- Groq (fast inference, OpenAI-compatible) ---
+    {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3.1-flash-lite"},
+    # --- Groq ---
     {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "openai/gpt-oss-120b"},
-    {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "llama-3.3-70b-versatile"},
-    {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "meta-llama/llama-4-scout-17b-16e-instruct"},
-    {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "qwen/qwen3-32b"},
+    {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "qwen/qwen3.8-27b"},
     {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "openai/gpt-oss-20b"},
-    {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "moonshotai/kimi-k2-instruct-0905"},
-    {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "llama-3.1-8b-instant"},
-    {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "compound-beta"},
-    {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "compound-beta-mini"},
-    # --- Cerebras (fast inference) ---
-    {"name": "cerebras", "env_key": "CEREBRAS_API_KEY", "url": "https://api.cerebras.ai/v1/chat/completions", "model": "qwen-3-235b-a22b-instruct-2507"},
-    {"name": "cerebras", "env_key": "CEREBRAS_API_KEY", "url": "https://api.cerebras.ai/v1/chat/completions", "model": "gpt-oss-120b"},
-    {"name": "cerebras", "env_key": "CEREBRAS_API_KEY", "url": "https://api.cerebras.ai/v1/chat/completions", "model": "zai-glm-4.7"},
-    {"name": "cerebras", "env_key": "CEREBRAS_API_KEY", "url": "https://api.cerebras.ai/v1/chat/completions", "model": "llama3.1-8b"},
-    # --- Mistral (direct API) ---
-    {"name": "mistral", "env_key": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions", "model": "mistral-large-latest"},
+    # --- Mistral ---
     {"name": "mistral", "env_key": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions", "model": "mistral-medium-latest"},
     {"name": "mistral", "env_key": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions", "model": "mistral-small-latest"},
     {"name": "mistral", "env_key": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions", "model": "magistral-medium-latest"},
-    {"name": "mistral", "env_key": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions", "model": "magistral-small-latest"},
     {"name": "mistral", "env_key": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions", "model": "ministral-14b-latest"},
     {"name": "mistral", "env_key": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions", "model": "ministral-8b-latest"},
-    {"name": "mistral", "env_key": "MISTRAL_API_KEY", "url": "https://api.mistral.ai/v1/chat/completions", "model": "open-mistral-nemo"},
     # --- OpenRouter (free models) ---
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "nousresearch/hermes-3-llama-3.1-405b:free"},
     {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "nvidia/nemotron-3-super-120b-a12b:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "openai/gpt-oss-120b:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "qwen/qwen3-next-80b-a3b-instruct:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "meta-llama/llama-3.3-70b-instruct:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "arcee-ai/trinity-large-preview:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "nvidia/nemotron-3-nano-30b-a3b:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "google/gemma-3-27b-it:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "z-ai/glm-4.5-air:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "mistralai/mistral-small-3.1-24b-instruct:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "cognitivecomputations/dolphin-mistral-24b-venice-edition:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "openai/gpt-oss-20b:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "minimax/minimax-m2.5:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "stepfun/step-3.5-flash:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "arcee-ai/trinity-mini:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "google/gemma-3-12b-it:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "nvidia/nemotron-nano-9b-v2:free"},
-    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "qwen/qwen3-coder:free"},
+    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"},
+    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "google/gemma-4-31b-it:free"},
+    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "google/gemma-4-26b-a4b-it:free"},
+    {"name": "openrouter", "env_key": "OPENROUTER_API_KEY", "url": "https://openrouter.ai/api/v1/chat/completions", "model": "nvidia/nemotron-3.5-lightning:free"},
 ]
 
 
@@ -270,6 +244,49 @@ class ChatLLM:
             raise RuntimeError("No API keys found for chat (need at least one of: GEMINI_API_KEYS, GROQ_API_KEY, CEREBRAS_API_KEY, MISTRAL_API_KEY, OPENROUTER_API_KEY)")
 
     def chat(self, messages, tools=None, force_tools=False):
+        """Chat completion with demo-mode record/replay around the live call.
+
+        In demo mode each model turn is cached on (messages, tool names, force_tools)
+        with the date line stripped. Tool results are deterministic for cast companies
+        (stored replay), so a rehearsed conversation replays turn by turn.
+        """
+        from agents.llm import demo_mode, cache_get, cache_put
+        if not demo_mode():
+            return self._chat_live(messages, tools=tools, force_tools=force_tools)
+        import copy
+        import re as _re
+        def _strip_date(m):
+            c = m.get("content")
+            if isinstance(c, str):
+                from agents.llm import normalize_volatile
+                m = {**m, "content": normalize_volatile(_re.sub(r"\[TODAY\][^" + chr(10) + "]*", "[TODAY]", c))}
+            return m
+        key_text = "chat|" + json.dumps(
+            {"m": [_strip_date(m) for m in messages],
+             "t": sorted(t["function"]["name"] for t in (tools or [])), "f": bool(force_tools)},
+            sort_keys=True, default=str)
+        hit = cache_get(key_text, True, None)
+        if hit:
+            try:
+                print("[chat] demo cache hit")
+                return json.loads(hit[0])
+            except Exception:
+                pass
+        result = None
+        for _attempt in range(3):
+            result = self._chat_live(messages, tools=tools, force_tools=force_tools)
+            if result.get("tool_calls") or (result.get("content") or "").strip():
+                break
+            print("[chat] model returned an empty turn — retrying")
+        if not (result.get("tool_calls") or (result.get("content") or "").strip()):
+            return result  # still empty: don't record it
+        try:
+            cache_put(key_text, True, json.dumps(copy.deepcopy(result), default=str), "chat")
+        except Exception as e:
+            print(f"[chat] demo cache write failed (ignored): {e}")
+        return result
+
+    def _chat_live(self, messages, tools=None, force_tools=False):
         """Send chat completion request. Returns the assistant message dict.
 
         Args:
@@ -282,7 +299,7 @@ class ChatLLM:
         skipped_unhealthy = 0
         for p in self.providers:
             # Skip keys in cooldown
-            if not is_key_healthy(p["name"], p["key"]):
+            if not is_key_healthy(p["name"], p["key"], p["model"]):
                 skipped_unhealthy += 1
                 continue
 
@@ -329,7 +346,7 @@ class ChatLLM:
                            or "413" in error_str)
                 if is_rate:
                     log_llm_call(p["name"], p["model"], key_hint, "rate_limited", error=error_str[:200], caller="chat")
-                    mark_key_unhealthy(p["name"], p["key"], error_str)
+                    mark_key_unhealthy(p["name"], p["key"], error_str, model=p["model"])
                     continue
 
                 # Context overflow — propagate so caller can trim
@@ -611,9 +628,88 @@ def _check_recent_analysis(tool_name, company, db_path):
     return None
 
 
+def _format_briefing_summary(company, briefing):
+    """Chat-facing summary of a briefing dict (shared by live generation and demo replay)."""
+    scoring = briefing.get("scoring") or briefing.get("digital_maturity", {})
+    lens_info = scoring.get("_lens", {})
+    score_label = lens_info.get("score_label", "Digital Maturity Score")
+    dims = scoring.get("_dimensions") or [
+        {"key": "tech_modernity", "label": "Tech Modernity"},
+        {"key": "data_analytics", "label": "Data & Analytics"},
+        {"key": "ai_readiness", "label": "AI Readiness"},
+        {"key": "organizational_readiness", "label": "Org Readiness"},
+    ]
+    opps = briefing.get("engagement_opportunities", [])
+    summary = f"Intelligence briefing generated for {company}.\n\n"
+    summary += f"**{score_label}:** {scoring.get('overall_score', 'N/A')}/100 ({scoring.get('overall_label', '')})\n"
+    subs = scoring.get("sub_scores", {})
+    for dim in dims:
+        sub = subs.get(dim["key"], {})
+        summary += f"- {dim['label']}: {sub.get('score', '?')}/100\n"
+    summary += f"\n**Engagement Opportunities ({len(opps)}):**\n"
+    for opp in opps:
+        summary += f"- [{opp.get('priority', '?').upper()}] {opp.get('service', '?')} — {opp.get('estimated_scope', '?')}\n"
+    budget = briefing.get("budget_signals", {})
+    if budget:
+        summary += f"\n**Budget Confidence:** {budget.get('confidence', '?')}"
+    summary += "\n\nThe briefing is now available in the Dossiers tab."
+    return summary
+
+
+def _format_lens_result(company, lens, score_data):
+    """Chat-facing summary of a lens score (shared by live scoring and demo replay)."""
+    sub = score_data.get("sub_scores", {})
+    dims = score_data.get("_dimensions", [])
+    dim_lines = "\n".join(
+        f"- **{d['label']}**: {sub.get(d['key'], {}).get('score', '?')}/100"
+        for d in dims
+    )
+    report_line = f"\n\nReport saved to: {score_data['_report_file']}" if score_data.get("_report_file") else ""
+    return (
+        f"## {lens['name']} Score: {company}\n\n"
+        f"**Overall:** {score_data['overall_score']}/100 — {score_data['overall_label']}\n"
+        f"**Confidence:** {score_data.get('signal_coverage', {}).get('confidence', '?')}\n\n"
+        f"**Dimensions:**\n{dim_lines}\n\n"
+        f"**Recommended approach:** {score_data.get('recommended_angle', 'N/A')}\n\n"
+        f"**Key risks:** {', '.join(score_data.get('key_risks', []))}"
+        f"{report_line}"
+    )
+
+
+
 def _execute_tool(name, args, db_path, progress_callback=None):
     """Execute a tool call and return a concise result string for the LLM."""
     # Check if a recent analysis already exists (skip re-running after disconnect/restart)
+    from agents.llm import demo_mode
+    if demo_mode():
+        # Rehearsed path: a cast company returns its stored analysis (see agents/demo.py)
+        from agents.demo import replay
+        stored = replay(name, args, db_path, progress_callback)
+        if stored:
+            return stored
+
+        # Live-web tools return different results every run, which would break replay of
+        # the chat turns that depend on them: record on first use, replay afterwards.
+        if name in _DEMO_RECORDED_TOOLS:
+            from agents.llm import cache_get, cache_put
+            tkey = "tool|" + name + "|" + json.dumps(args, sort_keys=True, default=str)
+            hit = cache_get(tkey, True, None)
+            if hit:
+                return hit[0]
+            result = _execute_tool_live(name, args, db_path, progress_callback)
+            if isinstance(result, str) and result.strip() and not result.startswith("Tool error"):
+                cache_put(tkey, True, result, "tool")
+            return result
+
+    return _execute_tool_live(name, args, db_path, progress_callback)
+
+
+# Tools whose output depends on the live web (recorded/replayed in demo mode)
+_DEMO_RECORDED_TOOLS = {"web_search", "search_financial_news", "reddit_search", "reddit_deep_search",
+                        "hn_search", "youtube_search", "search_sec_edgar", "search_patents_raw"}
+
+
+def _execute_tool_live(name, args, db_path, progress_callback=None):
     company_arg = args.get("company") or args.get("company_name")
     recent = _check_recent_analysis(name, company_arg, db_path)
     if recent:
@@ -963,30 +1059,7 @@ def _execute_tool(name, args, db_path, progress_callback=None):
             lens_id = args.get("lens_id")
             briefing = generate_briefing(args["company"], db_path, lens_id=lens_id)
             if briefing:
-                scoring = briefing.get("scoring") or briefing.get("digital_maturity", {})
-                lens_info = scoring.get("_lens", {})
-                score_label = lens_info.get("score_label", "Digital Maturity Score")
-                dims = scoring.get("_dimensions") or [
-                    {"key": "tech_modernity", "label": "Tech Modernity"},
-                    {"key": "data_analytics", "label": "Data & Analytics"},
-                    {"key": "ai_readiness", "label": "AI Readiness"},
-                    {"key": "organizational_readiness", "label": "Org Readiness"},
-                ]
-                opps = briefing.get("engagement_opportunities", [])
-                summary = f"Intelligence briefing generated for {args['company']}.\n\n"
-                summary += f"**{score_label}:** {scoring.get('overall_score', 'N/A')}/100 ({scoring.get('overall_label', '')})\n"
-                subs = scoring.get("sub_scores", {})
-                for dim in dims:
-                    sub = subs.get(dim["key"], {})
-                    summary += f"- {dim['label']}: {sub.get('score', '?')}/100\n"
-                summary += f"\n**Engagement Opportunities ({len(opps)}):**\n"
-                for opp in opps:
-                    summary += f"- [{opp.get('priority', '?').upper()}] {opp.get('service', '?')} — {opp.get('estimated_scope', '?')}\n"
-                budget = briefing.get("budget_signals", {})
-                if budget:
-                    summary += f"\n**Budget Confidence:** {budget.get('confidence', '?')}"
-                summary += "\n\nThe briefing is now available in the Dossiers tab."
-                return summary
+                return _format_briefing_summary(args["company"], briefing)
             return "Briefing generation failed — ensure the company has a dossier with at least 2 analyses."
 
         elif name == "batch_company_analysis":
@@ -1179,6 +1252,9 @@ def _execute_tool(name, args, db_path, progress_callback=None):
             from agents.llm import generate_json as gen_json
             from prompts.lens import build_lens_generation_prompt
             from db import get_connection, create_lens, get_lens
+            from agents.lens import (
+                validate_lens_config, slugify_lens_name, unique_lens_slug,
+            )
             lens_name = args.get("name", "")
             description = args.get("description", "")
             if not lens_name or not description:
@@ -1187,21 +1263,22 @@ def _execute_tool(name, args, db_path, progress_callback=None):
             config = gen_json(prompt, timeout=60)
             if not isinstance(config, dict) or "dimensions" not in config:
                 return "Failed to generate lens config. Try again with a more specific description."
-            # Normalize weights
-            total_w = sum(d.get("weight", 0) for d in config.get("dimensions", []))
-            if total_w > 0 and abs(total_w - 1.0) > 0.05:
-                for d in config["dimensions"]:
-                    d["weight"] = round(d["weight"] / total_w, 2)
-            slug = lens_name.lower().replace(" ", "-").replace("_", "-")
-            slug = "".join(c for c in slug if c.isalnum() or c == "-")[:50]
+            try:
+                config, lens_warnings = validate_lens_config(config)
+            except ValueError as e:
+                return f"Failed to generate a usable lens config: {e}"
             conn = get_connection(db_path)
+            slug = unique_lens_slug(conn, slugify_lens_name(lens_name))
             lens_id = create_lens(conn, lens_name, slug, description, config)
             lens = get_lens(conn, lens_id)
             conn.close()
             dims = config.get("dimensions", [])
             dim_lines = "\n".join(f"- **{d['label']}** ({int(d['weight']*100)}%) — sources: {', '.join(d.get('sources', []))}" for d in dims)
             score_label = config.get("score_label", lens_name)
-            return f"## Lens Created: {lens_name}\n\n**Score label:** {score_label}\n**Dimensions:**\n{dim_lines}\n\nYou can now score companies with: `score_lens(company, lens=\"{slug}\")`"
+            warn_text = ""
+            if lens_warnings:
+                warn_text = "\n\n**Adjustments made:**\n" + "\n".join(f"- {w}" for w in lens_warnings)
+            return f"## Lens Created: {lens_name}\n\n**Score label:** {score_label}\n**Dimensions:**\n{dim_lines}{warn_text}\n\nYou can now score companies with: `score_lens(company, lens=\"{slug}\")`"
 
         elif name == "score_lens":
             from agents.lens import score_with_lens
@@ -1229,22 +1306,7 @@ def _execute_tool(name, args, db_path, progress_callback=None):
             score_data = score_with_lens(company, lens["id"], db_path=db_path, website_url=website_url, progress_cb=progress_callback)
             if not score_data:
                 return f"Failed to score {company} through {lens['name']} lens."
-            sub = score_data.get("sub_scores", {})
-            dims = score_data.get("_dimensions", [])
-            dim_lines = "\n".join(
-                f"- **{d['label']}**: {sub.get(d['key'], {}).get('score', '?')}/100"
-                for d in dims
-            )
-            report_line = f"\n\nReport saved to: {score_data['_report_file']}" if score_data.get("_report_file") else ""
-            return (
-                f"## {lens['name']} Score: {company}\n\n"
-                f"**Overall:** {score_data['overall_score']}/100 — {score_data['overall_label']}\n"
-                f"**Confidence:** {score_data.get('signal_coverage', {}).get('confidence', '?')}\n\n"
-                f"**Dimensions:**\n{dim_lines}\n\n"
-                f"**Recommended approach:** {score_data.get('recommended_angle', 'N/A')}\n\n"
-                f"**Key risks:** {', '.join(score_data.get('key_risks', []))}"
-                f"{report_line}"
-            )
+            return _format_lens_result(company, lens, score_data)
 
         elif name == "list_lenses":
             from db import get_connection, get_all_lenses
@@ -1325,7 +1387,6 @@ def _execute_tool(name, args, db_path, progress_callback=None):
                                 label = r.get("section_label") or r.get("source_type", "").replace("_", " ").title()
                                 score_pct = int(r.get("score", 0) * 100)
                                 text = (r.get("chunk_text") or "").strip()[:600]
-                                chunk_hint = (r.get("chunk_text") or "").strip()[:80].replace("\n", " ")
                                 # Mark our own analysis output inline. Without this the
                                 # model cannot tell a passage we wrote from a filing we
                                 # fetched, and will cite synthesis as evidence.
@@ -1333,10 +1394,19 @@ def _execute_tool(name, args, db_path, progress_callback=None):
                                 if is_synth:
                                     n_synth += 1
                                 tag = " [OUR OWN PRIOR ANALYSIS — not primary evidence]" if is_synth else ""
+                                # Plain identifier, never a markdown link. A
+                                # pre-built link here reads as a template and the
+                                # model copies it into its answer, which is how
+                                # malformed citations kept surfacing. The Sources
+                                # pane handles traceability; the raw URL is here
+                                # for when the answer needs to name a location.
+                                loc = f"source #{r.get('source_doc_id', '')}"
+                                if r.get("url"):
+                                    loc += f" · {r['url']}"
                                 parts.append(
                                     f"**{r.get('source_title', 'Source')}** — {label} [{score_pct}% match]{tag}\n"
                                     f"{text}\n"
-                                    f'["{chunk_hint}…"](source:{r.get("source_doc_id", "")})'
+                                    f"({loc})"
                                 )
                             # Tell the UI exactly which documents this answer drew
                             # on, so the Sources pane can pin them to the top. This

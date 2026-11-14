@@ -5,6 +5,7 @@ Analyses run sequentially per company (ddgs deadlock prevention), leveraging 7-d
 """
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -76,6 +77,168 @@ def _run_analysis(analysis_type, company_name, website_url=None, db_path="intel.
     else:
         # brand_ad — no progress_cb
         return fn(company_name)
+
+
+# ---- Lens config validation ----
+
+# The dispatch registry is the runtime source of truth for what a dimension can
+# actually draw evidence from. The prompt lists the same names, but an LLM can
+# invent one — and an invented source is silent: _run_analysis() returns None,
+# no report reaches the scoring prompt, and the scoring prompt's "missing report"
+# rule pins that dimension to 50/"Analysis not available" on every company
+# forever. Validating here turns that into a visible error at creation time.
+AVAILABLE_ANALYSES = sorted(_DISPATCH_REGISTRY.keys())
+
+_REQUIRED_CONFIG_KEYS = ("dimensions", "labels")
+
+
+def slugify_lens_name(name):
+    """Derive a URL-safe slug from a lens name."""
+    slug = (name or "").lower().replace(" ", "-").replace("_", "-")
+    slug = "".join(c for c in slug if c.isalnum() or c == "-").strip("-")
+    return slug[:50] or "lens"
+
+
+def unique_lens_slug(conn, slug):
+    """Return `slug`, or `slug-2`, `slug-3`... if it is already taken.
+
+    `lenses.slug` is UNIQUE, so without this a second lens named the same thing
+    surfaces a raw IntegrityError to the user.
+    """
+    base = slug[:50] or "lens"
+    taken = {
+        r["slug"]
+        for r in conn.execute("SELECT slug FROM lenses").fetchall()
+    }
+    if base not in taken:
+        return base
+    for n in range(2, 100):
+        suffix = f"-{n}"
+        candidate = base[: 50 - len(suffix)] + suffix
+        if candidate not in taken:
+            return candidate
+    raise ValueError(f"Could not derive a unique slug from '{slug}'")
+
+
+def validate_lens_config(config):
+    """Validate and repair a lens config in place-ish. Returns (config, warnings).
+
+    Raises ValueError if the config is unusable. Anything recoverable is fixed
+    and reported as a warning so the review step can show it.
+    """
+    warnings = []
+
+    if not isinstance(config, dict):
+        raise ValueError("Lens config must be a JSON object")
+
+    for key in _REQUIRED_CONFIG_KEYS:
+        if not config.get(key):
+            raise ValueError(f"Lens config is missing '{key}'")
+
+    config = dict(config)
+
+    # -- dimensions --
+    dims = []
+    for i, dim in enumerate(config.get("dimensions") or [], 1):
+        if not isinstance(dim, dict):
+            warnings.append(f"Dimension {i} was not an object and was dropped")
+            continue
+        label = (dim.get("label") or "").strip()
+        if not label:
+            warnings.append(f"Dimension {i} had no label and was dropped")
+            continue
+        dim = dict(dim)
+        dim["label"] = label
+        dim["key"] = (dim.get("key") or "").strip() or re.sub(
+            r"[^a-z0-9]+", "_", label.lower()
+        ).strip("_")
+
+        try:
+            dim["weight"] = max(0.0, float(dim.get("weight") or 0))
+        except (TypeError, ValueError):
+            dim["weight"] = 0.0
+            warnings.append(f"'{label}' had a non-numeric weight, set to 0")
+
+        sources, bad = [], []
+        for s in dim.get("sources") or []:
+            s = str(s).strip()
+            if s in _DISPATCH_REGISTRY:
+                if s not in sources:
+                    sources.append(s)
+            elif s:
+                bad.append(s)
+        if bad:
+            warnings.append(
+                f"'{label}' referenced unknown analysis type(s) {', '.join(bad)} — dropped"
+            )
+        if not sources:
+            warnings.append(
+                f"'{label}' has no valid evidence source — it will always score 50 until you add one"
+            )
+        dim["sources"] = sources
+        dim["rubric"] = (dim.get("rubric") or "").strip()
+        if not dim["rubric"]:
+            warnings.append(f"'{label}' has no rubric — scoring will be unguided")
+        dims.append(dim)
+
+    if not dims:
+        raise ValueError("Lens config has no usable dimensions")
+
+    # Duplicate keys would collide in sub_scores and silently overwrite.
+    seen = {}
+    for dim in dims:
+        base_key = dim["key"]
+        if base_key in seen:
+            seen[base_key] += 1
+            dim["key"] = f"{base_key}_{seen[base_key]}"
+            warnings.append(f"Duplicate dimension key '{base_key}' renamed to '{dim['key']}'")
+        else:
+            seen[base_key] = 1
+
+    total = sum(d["weight"] for d in dims)
+    if total <= 0:
+        even = round(1.0 / len(dims), 4)
+        for d in dims:
+            d["weight"] = even
+        warnings.append("All weights were zero — distributed evenly")
+    elif abs(total - 1.0) > 0.005:
+        for d in dims:
+            d["weight"] = round(d["weight"] / total, 4)
+        warnings.append(f"Weights summed to {total:.2f} — normalized to 1.0")
+    config["dimensions"] = dims
+
+    # -- tier labels --
+    labels = []
+    for lab in config.get("labels") or []:
+        if not isinstance(lab, dict):
+            continue
+        text = (lab.get("label") or "").strip()
+        if not text:
+            continue
+        try:
+            min_score = int(lab.get("min_score", 0))
+        except (TypeError, ValueError):
+            min_score = 0
+        labels.append({"min_score": max(0, min(100, min_score)), "label": text})
+    if not labels:
+        raise ValueError("Lens config has no usable tier labels")
+    labels.sort(key=lambda l: l["min_score"], reverse=True)
+    if labels[-1]["min_score"] != 0:
+        warnings.append(
+            f"Lowest tier started at {labels[-1]['min_score']} — lowered to 0 so every score maps to a label"
+        )
+        labels[-1]["min_score"] = 0
+    config["labels"] = labels
+
+    for key in ("score_label", "opportunities_label", "scoring_context",
+                "angle_guidance", "risk_focus", "opportunities_framing",
+                "scope_guidance"):
+        if config.get(key) is not None:
+            config[key] = str(config[key]).strip()
+        if config.get(key) == "":
+            config.pop(key, None)
+
+    return config, warnings
 
 
 # ---- Report caching (reused from ua_fit pattern) ----

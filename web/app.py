@@ -239,6 +239,15 @@ def _summarize_tool_result(tool_name, raw_result):
     if len(raw_result) < 600:
         return raw_result  # Already short — no need to summarize
 
+    from agents.llm import demo_mode, cache_get, cache_put, normalize_volatile
+    _skey = None
+    if demo_mode():
+        # Same normalized tool output -> same summary on any day, so rehearsed turns keep matching
+        _skey = "sum|" + tool_name + "|" + normalize_volatile(raw_result[:4000])
+        _hit = cache_get(_skey, True, None)
+        if _hit:
+            return _hit[0]
+
     from agents.llm import generate_text, FAST_CHAIN
     prompt = (
         f"Compress this {tool_name} tool result into a dense 2-3 sentence summary. "
@@ -250,6 +259,8 @@ def _summarize_tool_result(tool_name, raw_result):
     try:
         summary, _ = generate_text(prompt, timeout=15, chain=FAST_CHAIN)
         if summary and len(summary.strip()) > 30:
+            if _skey:
+                cache_put(_skey, True, summary.strip(), "sum")
             return summary.strip()
     except Exception as e:
         print(f"[chat] Summarization failed ({e}), falling back to truncation")
@@ -943,52 +954,82 @@ def create_app(db_path="intel.db"):
 
     @app.route("/api/lenses", methods=["POST"])
     def create_lens_api():
-        """Create a new lens. Body: {name, slug, description, config}"""
-        from db import create_lens
+        """Commit a new lens. Body: {name, description, config, slug?}
+
+        This is the commit half of the generate -> review -> commit flow: the
+        config posted here is the one the user reviewed and edited, so it is
+        re-validated before it is written (the client can send anything).
+        """
+        from db import create_lens, get_lens
+        from agents.lens import (
+            validate_lens_config, slugify_lens_name, unique_lens_slug,
+        )
         data = request.json or {}
         name = data.get("name", "").strip()
-        slug = data.get("slug", "").strip()
-        description = data.get("description", "")
+        description = data.get("description", "") or ""
         config = data.get("config")
-        if not name or not slug or not config:
-            return jsonify({"error": "name, slug, and config are required"}), 400
+        if not name or not config:
+            return jsonify({"error": "name and config are required"}), 400
+        try:
+            config, warnings = validate_lens_config(config)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
         try:
             conn = get_connection(db_path)
+            slug = unique_lens_slug(
+                conn, (data.get("slug") or "").strip() or slugify_lens_name(name)
+            )
             lens_id = create_lens(conn, name, slug, description, config)
+            lens = get_lens(conn, lens_id)
             conn.close()
-            return jsonify({"ok": True, "id": lens_id})
+            return jsonify({"ok": True, "id": lens_id, "lens": lens, "warnings": warnings})
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
     @app.route("/api/lenses/generate", methods=["POST"])
     def generate_lens_api():
-        """LLM-generate a lens config from name + description."""
+        """LLM-generate a lens config from name + description — PREVIEW ONLY.
+
+        Nothing is persisted here. The client reviews and edits the returned
+        config and then commits it via POST /api/lenses. Previously this route
+        wrote the lens before the user ever saw it, which made a bad generation
+        permanent (there is no delete affordance in the UI).
+
+        Body: {name, description, feedback?}
+        """
         from agents.llm import generate_json
         from prompts.lens import build_lens_generation_prompt
-        from db import create_lens, get_lens
+        from agents.lens import (
+            validate_lens_config, slugify_lens_name, unique_lens_slug,
+            AVAILABLE_ANALYSES,
+        )
         data = request.json or {}
         name = data.get("name", "").strip()
         description = data.get("description", "").strip()
+        feedback = (data.get("feedback") or "").strip()
         if not name or not description:
             return jsonify({"error": "name and description are required"}), 400
         try:
-            prompt = build_lens_generation_prompt(name, description)
+            prompt = build_lens_generation_prompt(name, description, feedback=feedback)
             config = generate_json(prompt, timeout=60)
             if not isinstance(config, dict) or "dimensions" not in config:
                 return jsonify({"error": "LLM did not produce a valid lens config"}), 500
-            # Validate weights sum to ~1.0
-            total_weight = sum(d.get("weight", 0) for d in config.get("dimensions", []))
-            if abs(total_weight - 1.0) > 0.05:
-                # Normalize
-                for d in config["dimensions"]:
-                    d["weight"] = round(d["weight"] / total_weight, 2)
-            slug = name.lower().replace(" ", "-").replace("_", "-")
-            slug = "".join(c for c in slug if c.isalnum() or c == "-")[:50]
+            try:
+                config, warnings = validate_lens_config(config)
+            except ValueError as e:
+                return jsonify({"error": f"LLM produced an unusable lens config: {e}"}), 500
             conn = get_connection(db_path)
-            lens_id = create_lens(conn, name, slug, description, config)
-            lens = get_lens(conn, lens_id)
+            slug = unique_lens_slug(conn, slugify_lens_name(name))
             conn.close()
-            return jsonify({"ok": True, "lens": lens})
+            return jsonify({
+                "ok": True,
+                "config": config,
+                "name": name,
+                "slug": slug,
+                "description": description,
+                "warnings": warnings,
+                "available_analyses": AVAILABLE_ANALYSES,
+            })
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
@@ -2007,6 +2048,21 @@ def create_app(db_path="intel.db"):
                     system_content += corpus_line
             except Exception as e:
                 print(f"[chat] corpus awareness query failed (non-fatal): {e}")
+
+        # Demo mode: rehearsed prompts about cast companies are answered from stored results
+        # with no model call (see agents/demo.py). Anything else falls through to the live chat.
+        if not is_source_mode:
+            from agents.llm import demo_mode as _demo_mode
+            if _demo_mode() and messages and messages[-1].get("role") == "user" \
+                    and isinstance(messages[-1].get("content"), str):
+                from agents.demo import scripted_events
+                _events = scripted_events(messages[-1]["content"], db_path)
+                if _events is not None:
+                    def _scripted():
+                        for _e in _events:
+                            yield f"data: {json.dumps(_e)}\n\n"
+                    return Response(_scripted(), mimetype="text/event-stream",
+                                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
         history = [{"role": "system", "content": system_content}] + messages
 
