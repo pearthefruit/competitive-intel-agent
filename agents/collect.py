@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 from scraper.ats_api import detect_ats_type, GreenhouseScraper, LeverScraper, AshbyScraper
 from scraper.linkedin import LinkedInScraper
 from scraper.workday import WorkdayScraper
+from scraper.jibe import JibeScraper, is_jibe_site
 from scraper.detect import detect_ats_board
 from scraper.custom_api import CUSTOM_REGISTRY
 from db import init_db, get_connection, upsert_company, insert_job
@@ -17,6 +18,7 @@ SCRAPERS = {
     'ashby': AshbyScraper,
     'workday': WorkdayScraper,
     'linkedin': LinkedInScraper,
+    'jibe': JibeScraper,
 }
 
 # Add custom company-specific scrapers (Amazon, Jane Street, etc.)
@@ -103,9 +105,12 @@ def collect(company_name, url=None, db_path="intel.db"):
     # Explicit URL mode — scrape single source
     if url:
         ats_type = detect_ats_type(url)
+        # Jibe sites run on the company's own domain, so probe instead of pattern-match
+        if not ats_type and is_jibe_site(url):
+            ats_type = 'jibe'
         if not ats_type:
             print(f"[error] Could not detect ATS type from URL: {url}")
-            print("       Supported: Greenhouse, Lever, Ashby, Workday, LinkedIn")
+            print("       Supported: Greenhouse, Lever, Ashby, Workday, iCIMS Jibe, LinkedIn")
             return 0, 0
         boards = [(ats_type, url, 0)]
     else:

@@ -121,6 +121,8 @@ from db import (get_connection, get_or_create_dossier, add_dossier_analysis,
 #   - Groq retired every Llama and compound model from the free tier; 3 ids remain.
 #   - Cerebras returns HTTP 402 on every model for this account -> not in any chain.
 #   - Gemini *-pro* models have zero free-tier quota (429 on every key) -> dropped.
+#   - 2026-12-06 Gemini-only re-audit: added 4-hydrogen, 3.8/3.7-flash,
+#     flash-latest (see the gemini entry for what was excluded and why).
 #   - mistral-large / open-mistral-nemo are gone from Mistral's list.
 PROVIDER_DEFS = OrderedDict([
     ("groq", {
@@ -158,10 +160,22 @@ PROVIDER_DEFS = OrderedDict([
     ("gemini", {
         "env_key": "GEMINI_API_KEYS",
         "url": None,
+        # Re-audited 2026-12-06. Proven: 3.6/3.5/3-flash, 2.5-flash, all lites.
+        # New but flaky (503 "high demand" / 504 after ~60s): 4-hydrogen (answers
+        # in 3-7s when up), 3.8-flash, flash-latest, 3.7-flash — placed after the
+        # proven flash models so they pick up load without stalling every call.
+        # Excluded (free tier `limit: 0`): gemini-4-carbon, gemini-4-neon,
+        # gemini-omni-*, all *-pro*. 404 "no longer available": gemini-4-argon,
+        # gemini-2.5-pro. gemma-4-* via the SDK returns its reasoning as the
+        # answer text — use it through OpenRouter instead.
         "models": [
-            "gemini-3.5-flash",
             "gemini-3.6-flash",
+            "gemini-3.5-flash",
             "gemini-3-flash-preview",
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-flash-latest",
+            "gemini-3.7-flash",
             "gemini-2.5-flash",
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
@@ -191,6 +205,19 @@ PROVIDER_DEFS = OrderedDict([
             "openrouter/free",
         ],
     }),
+    ("ollama", {
+        # Local models on this Mac via Ollama (free, unlimited, offline). Opt-in:
+        # set OLLAMA_ENABLED=1 in .env. Ollama ignores the auth header, so that
+        # value is just sent as a dummy key. Needs the Ollama app running.
+        "env_key": "OLLAMA_ENABLED",
+        "url": "http://localhost:11434/v1/chat/completions",
+        # Qwen 3.5 "thinks" by default: 1-4k hidden tokens, 25-40s even on
+        # one-line prompts. Off, the same JSON comes back in ~1s.
+        "extra_body": {"reasoning_effort": "none"},
+        # Mixture-of-experts (3B active): ~121 tok/s on the M5 Max vs ~29 for
+        # the dense qwen3.5:27b it replaced, with equal or better answers.
+        "models": ["qwen3.5:35b-a3b"],
+    }),
 ])
 
 # Providers whose rate limits are per organization/account, not per key: extra
@@ -200,15 +227,17 @@ PROVIDER_DEFS = OrderedDict([
 _PER_ORG_PROVIDERS = {"groq", "cerebras", "mistral", "openrouter"}
 
 # Provider rotation order for regular analyses (saves Gemini quota for briefings)
-REPORT_CHAIN = ["groq", "mistral", "gemini", "openrouter"]
+REPORT_CHAIN = ["groq", "mistral", "gemini", "openrouter", "ollama"]
 
 # Gemini-first for intelligence briefings (best structured JSON output)
-BRIEFING_CHAIN = ["gemini", "groq", "mistral", "openrouter"]
+BRIEFING_CHAIN = ["gemini", "groq", "mistral", "openrouter", "ollama"]
 
 # Lightweight chain for classification, extraction, summarization — small/fast models only
 FAST_CHAIN = {
-    "order": ["groq", "mistral", "gemini", "openrouter"],
+    "order": ["ollama", "groq", "mistral", "gemini", "openrouter"],
     "models": {
+        # Local 4B answers trivial prompts in ~0.2s with no rate limit.
+        "ollama": ["qwen3.5:4b"],
         "groq": [
             "openai/gpt-oss-20b",
             "qwen/qwen3.8-27b",
@@ -239,8 +268,9 @@ FAST_CHAIN = {
 
 # CHEAP_CHAIN: no Gemini — for low-value calls (labels, classification, summaries)
 CHEAP_CHAIN = {
-    "order": ["groq", "mistral", "openrouter"],
+    "order": ["ollama", "groq", "mistral", "openrouter"],
     "models": {
+        "ollama": ["qwen3.5:4b"],
         "groq": ["openai/gpt-oss-20b"],
         "mistral": ["ministral-3b-latest", "ministral-8b-latest"],
         "openrouter": [
@@ -292,6 +322,7 @@ def _expand_chain(chain):
                     "url": defn["url"],
                     "model": model,
                     "_key": key,
+                    "extra_body": defn.get("extra_body"),
                 })
 
     return expanded
@@ -557,6 +588,7 @@ def _generate_text_live(prompt, timeout=60, chain=None, caller=None, json_mode=F
                 body = {"model": p["model"], "messages": [{"role": "user", "content": prompt}], "temperature": 0.3}
                 if json_mode:
                     body["response_format"] = {"type": "json_object"}
+                body.update(p.get("extra_body") or {})
                 resp = http.post(p["url"], json=body, headers=headers)
                 if resp.status_code == 200:
                     resp_json = resp.json()
@@ -654,8 +686,11 @@ def _generate_text_live(prompt, timeout=60, chain=None, caller=None, json_mode=F
             else:
                 print(f"[llm] {model_id} (key …{key_hint}) failed: {e}")
                 log_llm_call(provider, p["model"], key_hint, "error", error=err_str[:200], caller=caller)
-                if re.search(r"(?<!\d)50[23](?!\d)|unavailable|overloaded|high demand", err_str, re.I):
-                    # Model-wide overload: same for every key, so back off this model
+                if (re.search(r"(?<!\d)50[234](?!\d)|unavailable|overloaded|high demand|deadline|timed? ?out", err_str, re.I)
+                        or (provider == "ollama" and isinstance(e, httpx.ConnectError))):
+                    # Model-wide overload: same for every key, so back off this model.
+                    # Timeouts count too — an overloaded model often hangs instead of
+                    # 503ing, and with 12 Gemini keys that's up to 12 x timeout per call.
                     mark_key_unhealthy(provider, key, err_str, model=p["model"])
                     model_rl_hits[(provider, p["model"])] = model_rl_hits.get((provider, p["model"]), 0) + 1
             continue
