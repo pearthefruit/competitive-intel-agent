@@ -1258,13 +1258,6 @@ function closeSignalDetail() {
             </div>`;
     }
     if (closeBtn) closeBtn.style.display = 'none';
-    // On the board, closing the detail pane returns the predictions panel to
-    // "all" (persist) rather than clearing it; elsewhere clear it.
-    if (_signalTab === 'graph' && typeof _boardPredShowAll === 'function') {
-        _boardPredShowAll();
-    } else if (typeof _clearBoardPredPanel === 'function') {
-        _clearBoardPredPanel();
-    }
 }
 
 // Structured execution data (persists for "View Last Execution" button)

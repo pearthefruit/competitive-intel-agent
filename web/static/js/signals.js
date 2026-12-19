@@ -1188,7 +1188,9 @@ function _searchExternallyForThread(threadId) {
 
 function _highlightThreadOnBoard(threadId) {
     document.querySelectorAll('.sv-ctx-menu').forEach(m => m.remove());
-    const thread = (_threadsCache || []).find(t => t.id === threadId);
+    // _threadsCache is one page of the Threads list; the board knows every thread
+    const thread = (_threadsCache || []).find(t => t.id === threadId)
+        || ((typeof _boardData !== 'undefined' && _boardData && _boardData.nodes) || []).find(t => t.id === threadId);
     if (!thread) return;
     const key = _hlKey('thread', String(threadId));
     _addBoardHighlight({ kind: 'keyword', label: thread.title.substring(0, 25), icon: '🔮', threadIds: new Set([threadId]), key });
@@ -1686,11 +1688,6 @@ function openThreadDetail(threadId) {
             // Inject predictions ribbon (Phase 4 — Surface 1)
             if (typeof _renderPredictionsRibbon === 'function') {
                 _renderPredictionsRibbon('thread', thread.id, document.getElementById('thread-detail-predictions-' + thread.id));
-            }
-
-            // Update board overlay panel for this thread if on board tab (Phase 4 — Surface 3)
-            if (_signalTab === 'graph' && typeof _updateBoardPredPanelForThread === 'function') {
-                _updateBoardPredPanelForThread(thread.id);
             }
 
             // Auto-apply highlight keywords to signal search if highlights are active

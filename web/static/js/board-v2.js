@@ -127,7 +127,7 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
         f: { cat: { domain: new Set(), recency: new Set(), source: new Set(), pred: new Set() }, tier: new Set() },
         q: '', sel: -1, hover: -1, trace: false,
         motion: !REDUCED && saved.motion !== false,
-        hl: null, hlMatch: null, connectFrom: -1,
+        hl: null, hlMatch: null, connectFrom: -1, dropTarget: -1,
         px: -1e4, py: -1e4, mx: 0, my: 0, wx: 0, wy: 0, mouseIn: false,
     };
     const persist = () => localStorage.setItem('bv2_state', JSON.stringify({ arrange: S.arrange, mode: S.mode, layers: S.layers, motion: S.motion }));
@@ -180,8 +180,8 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
               <button type="button" class="bv2-btn" id="bv2-fit">Fit</button>
               <button type="button" class="bv2-btn" id="bv2-motion"></button>
               <button type="button" class="bv2-btn" id="bv2-timeline">Timeline</button>
+              <button type="button" class="bv2-btn" id="bv2-full">Full screen</button>
             </div>
-            <button type="button" class="bv2-legacy" id="bv2-legacy">Use the old board</button>
           </aside>
           <div class="bv2-main">
             <div class="bv2-kpis" id="bv2-kpis"></div>
@@ -201,18 +201,12 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
         return true;
     }
 
-    function showContainers(v2) {
-        const root = $('bv2'), legacy = $('sig-graph-container');
-        if (root) root.style.display = v2 ? 'flex' : 'none';
-        if (legacy) legacy.style.display = v2 ? 'none' : '';
-    }
 
     // ---------- loading ----------
     let loadSeq = 0, userView = false, first = true;
     function loadBoardV2() {
         if (!built && !buildDom()) return;
         _bv2Active = true;
-        showContainers(true);
         readColors();
         const detailPane = $('signals-detail');
         const activeT = typeof _activeThreadId !== 'undefined' && _activeThreadId;
@@ -698,6 +692,7 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
             if (d.kind === 'thread' && multi.has(d.ref)) ring(r + 5.5, C.accent, 2.2, null, 1);
             if (i === S.connectFrom) ring(r + 5.5, C.accent, 2, [3, 3], 1);
             if (i === S.sel) ring(r + 5, C.ink, 1.6, [2, 3.5], 1);
+            if (i === S.dropTarget) { ring(r + 6, C.accent, 2.6, null, 1); ring(r + 11, C.accent, 1, [3, 3], 0.6); }
         });
 
         // Labels: most important first, skipping any that would overlap
@@ -705,7 +700,7 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
         const k = view.k;
         const rankOf = (i) => {
             const d = S.nodes[i];
-            if (i === S.sel || i === S.hover) return 0;
+            if (i === S.sel || i === S.hover || i === S.dropTarget) return 0;
             if (lit && lit.has(i)) return 1;
             if (d.kind === 'narrative') return 2;
             if (d.kind === 'thread') return 6 - d.tier;
@@ -726,7 +721,7 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
             const d = S.nodes[i];
             if (d.ca < 0.5) return;
             const t3 = d.kind === 'thread' ? d.tier : -1;
-            const show = i === S.hover || i === S.sel
+            const show = i === S.hover || i === S.sel || i === S.dropTarget
                 || (lit && lit.has(i) && (d.kind !== 'prediction' || S.nodes[S.sel >= 0 ? S.sel : S.hover].kind !== 'thread' || k > 1.6))
                 || (S.hl && S.hl.has(i))
                 || (d.kind === 'narrative' && k > 0.35) || (t3 === 3 && k > 0.5) || (t3 === 2 && k > 0.9)
@@ -1215,15 +1210,53 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
         }));
         mirrorPills();
     }
-    function mirrorPills() {
-        const tray = $('bv2-hl'), legacy = $('board-highlight-pills');
-        if (!tray) return;
-        const has = typeof _boardHighlights !== 'undefined' && _boardHighlights.length;
-        tray.hidden = !has;
-        tray.innerHTML = has && legacy ? legacy.innerHTML : '';
-    }
+    function mirrorPills() { if (typeof _renderHighlightPills === 'function') _renderHighlightPills(); }
     window._bv2OnHighlights = function () { if (!_bv2Active) return; syncHighlights(); updateKpis(); wake(); };
-    window._bv2MirrorPills = function () { if (_bv2Active) mirrorPills(); };
+
+    // ---------- drop signals dragged from the detail pane (board.js owns the drag) ----------
+    const draggingSignals = () => typeof _dragSelectedSignals !== 'undefined' && _dragSelectedSignals.size > 0;
+    function dropTargetAt(px, py) {
+        // Generous radius: small threads must still be easy to hit
+        let best = -1, bd = Infinity;
+        const from = typeof _dragFromThreadId !== 'undefined' ? _dragFromThreadId : null;
+        S.nodes.forEach((d, i) => {
+            if (d.kind !== 'thread' || !d.vis || d.ca < 0.3 || d.ref === from) return;
+            const dist = Math.hypot(sx(d) - px, sy(d) - py), r = Math.max(rad(d) * d.cr + 10, 16);
+            if (dist < r && dist < bd) { bd = dist; best = i; }
+        });
+        return best;
+    }
+    function setDropTarget(i) {
+        if (i === S.dropTarget) return;
+        S.dropTarget = i;
+        const n = typeof _dragSelectedSignals !== 'undefined' ? _dragSelectedSignals.size : 0, what = `${n} signal${n === 1 ? '' : 's'}`;
+        setHelp(i >= 0 ? `Drop to move ${what} into “${S.nodes[i].label.slice(0, 48)}”` : `Drop on a thread to move ${what} · on empty space to start a new thread`);
+        wake();
+    }
+    function wireDrop() {
+        stage.addEventListener('dragover', (e) => {
+            if (!draggingSignals()) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            const [px, py] = pos(e);
+            setDropTarget(dropTargetAt(px, py));
+        });
+        stage.addEventListener('dragleave', (e) => {
+            if (stage.contains(e.relatedTarget)) return;
+            S.dropTarget = -1; setHelp(); wake();
+        });
+        stage.addEventListener('drop', (e) => {
+            if (!draggingSignals()) return;
+            e.preventDefault();
+            const [px, py] = pos(e), i = dropTargetAt(px, py);
+            S.dropTarget = -1; setHelp(); wake();
+            if (i >= 0) { if (typeof _dropSignalsOnThread === 'function') _dropSignalsOnThread(S.nodes[i].ref); return; }
+            // Manual: pin the new thread where it was dropped (stored unscaled)
+            const at = S.arrange === 'manual' ? { x: (px - view.x) / view.k / MS, y: (py - view.y) / view.k / MS } : null;
+            if (typeof _dropSignalsAsNewThread === 'function') _dropSignalsAsNewThread(e.clientX, e.clientY, at);
+        });
+    }
+    window._bv2DragEnd = function () { if (S.dropTarget !== -1) { S.dropTarget = -1; setHelp(); wake(); } };
 
     // ---------- wiring ----------
     function wireDom() {
@@ -1241,7 +1274,7 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
         $('bv2-fit').addEventListener('click', () => { userView = false; fit(); });
         $('bv2-motion').addEventListener('click', () => { S.motion = !S.motion; persist(); buildRail(); wake(); });
         $('bv2-timeline').addEventListener('click', () => { if (typeof _toggleTimeline === 'function') _toggleTimeline(); setTimeout(resize, 60); });
-        $('bv2-legacy').addEventListener('click', () => window._bv2UseLegacy());
+        $('bv2-full').addEventListener('click', () => { if (typeof toggleGraphFullscreen === 'function') toggleGraphFullscreen(); });
         $('bv2-arrange').addEventListener('click', (e) => {
             const b = e.target.closest('[data-arrange]'); if (!b || b.dataset.arrange === S.arrange) return;
             S.arrange = b.dataset.arrange; persist(); userView = false;
@@ -1290,6 +1323,7 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
             q.value = ''; S.q = ''; updateKpis(); wake();
         });
         wireNotes();
+        wireDrop();
         document.addEventListener('keydown', (e) => {
             if (!_bv2Active || e.key !== 'Escape' || !onScreen) return;
             if (S.connectFrom >= 0) cancelConnect();
@@ -1303,16 +1337,6 @@ var _bv2Active = false;  // read by board.js highlight hooks and loadBoard()
 
     // ---------- entry points ----------
     window.loadBoardV2 = loadBoardV2;
-    window._bv2UseLegacy = function () {
-        localStorage.setItem('board_v2', '0');
-        _bv2Active = false;
-        showContainers(false);
-        if (typeof loadBoard === 'function') loadBoard();
-    };
-    window._bv2UseV2 = function () {
-        localStorage.removeItem('board_v2');
-        if (typeof loadBoard === 'function') loadBoard();
-    };
-    window._bv2ShowLegacy = function () { _bv2Active = false; showContainers(false); };
+    localStorage.removeItem('board_v2');  // the old-board switch is gone; drop its flag
     window.BV2 = { state: S, view, SP, fit: () => fit(true), reload: loadBoardV2 };  // debugging handle
 })();

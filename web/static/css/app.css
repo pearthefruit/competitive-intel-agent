@@ -4507,35 +4507,6 @@
             display: flex; align-items: center; justify-content: center;
             font-size: 12px; flex-shrink: 0;
         }
-        /* Graph node styling */
-        .graph-node { cursor: pointer; filter: drop-shadow(0 2px 4px rgba(0,0,0,0.4)); transition: filter 0.2s; }
-        .graph-node:hover { filter: drop-shadow(0 0 12px rgba(255,255,255,0.3)) brightness(1.4) !important; }
-        .graph-node.board-dimmed:hover { filter: brightness(0.9) drop-shadow(0 0 8px rgba(255,255,255,0.2)) !important; }
-        .graph-node.board-filter-dim { opacity: 0.12; pointer-events: none; transition: opacity 0.25s; }
-        .graph-node.board-highlighted:hover { filter: brightness(1.6) drop-shadow(0 0 16px rgba(168,85,247,0.8)) !important; }
-        .graph-node circle.node-circle { transition: all 0.15s; }
-        .graph-node .select-ring { opacity: 0; transition: opacity 0.2s; }
-        .graph-node.selected .select-ring { opacity: 1; animation: pulse-ring 2s ease-in-out infinite; }
-        .graph-node.selected circle.node-circle { filter: brightness(1.4); }
-        .graph-node.selected .select-check { opacity: 1; }
-        .graph-node .select-check { opacity: 0; transition: opacity 0.15s; }
-        @keyframes pulse-ring { 0%,100% { stroke-opacity: 0.3; } 50% { stroke-opacity: 0.7; } }
-        .graph-node:hover circle.node-circle { filter: brightness(1.3); }
-        .graph-node text.node-label { fill: var(--text-secondary); font-size: 10px; font-weight: 600; pointer-events: none; }
-        .graph-node text.node-count { fill: #fff; font-size: 10px; font-weight: 700; pointer-events: none; }
-        .graph-edge { stroke: rgba(255,255,255,0.08); stroke-width: 1px; transition: all 0.2s; }
-        .graph-edge.highlighted { stroke: var(--accent); stroke-opacity: 0.6; stroke-width: 2.5px; }
-        .graph-edge.manual { stroke: var(--purple); stroke-opacity: 0.4; stroke-dasharray: 6 4; }
-        .graph-edge-label { fill: var(--text-muted); font-size: 8px; pointer-events: none; }
-
-        /* Signal sub-graph nodes */
-        .signal-node { cursor: pointer; }
-        .signal-node:hover circle { filter: brightness(1.4); }
-        .signal-node text { fill: var(--text-secondary); font-size: 9px; pointer-events: none; }
-        .signal-node.noise circle { opacity: 0.25; }
-        .signal-node.noise text { opacity: 0.3; }
-        .signal-edge { stroke: rgba(168,85,247,0.15); stroke-width: 1px; }
-
         /* Graph fullscreen */
         #sig-tab-graph.graph-fullscreen {
             position: fixed;
@@ -4618,13 +4589,6 @@
             border-radius: 12px; font-size: 11px; font-weight: 700;
             box-shadow: 0 4px 12px rgba(0,0,0,0.5);
         }
-        @keyframes node-absorb {
-            0% { transform: scale(1); filter: brightness(1); }
-            30% { transform: scale(1.3); filter: brightness(1.6); }
-            100% { transform: scale(1); filter: brightness(1); }
-        }
-        .graph-node.drop-target circle { filter: brightness(1.5) drop-shadow(0 0 12px rgba(6,182,212,0.6)); }
-        .graph-node.absorbing { animation: node-absorb 0.5s ease-out; }
 
         /* ========== Board ========== */
         .board-note {
@@ -4658,7 +4622,6 @@
             line-height: 1;
         }
         .board-note:hover .board-note-delete { display: flex; }
-        .board-connect-line { stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; opacity: 0.7; pointer-events: none; }
 
         /* ========== Narratives ========== */
         .narrative-card {
@@ -6747,7 +6710,6 @@ mark.sov-highlight {
 .bv2-btn { padding: 5px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-tertiary); color: var(--text-secondary); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
 .bv2-btn:hover { border-color: var(--accent); color: var(--text-primary); }
 .bv2-btn.pri { background: linear-gradient(135deg, var(--accent), var(--purple)); border: none; color: #fff; }
-.bv2-legacy { display: block; margin-top: 14px; padding: 0; border: 0; background: none; color: var(--text-muted); font: inherit; font-size: 10px; text-decoration: underline; cursor: pointer; }
 
 .bv2-conn { margin-top: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-primary); }
 .bv2-chip { display: flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }

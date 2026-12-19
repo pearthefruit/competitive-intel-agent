@@ -257,24 +257,20 @@ Five-tab intelligence monitoring workspace: Signals -> Threads -> Narratives -> 
 - Minimum 6 signals required (raised from 3)
 - Post-LLM validation drops sub-threads with <2 signals
 
-### Board v2 (canvas knowledge graph, default since 2026-12-19)
+### Board (canvas knowledge graph, `board-v2.js`; legacy SVG board removed 2026-12-19)
 - `GET /api/board/graph` (`agents/board_graph.py`): typed nodes (`n:` narrative, `t:` thread, `e:` entity keyed by value, `p:` prediction, `s:` unassigned signal) and directed links `[src, tgt, rel, extra]` — `part of`, `mentioned in`, `spawned`, `evidence` (stance counts), `linked`. Thread **evidence tier** = min(3, in narrative + has predictions + linked + 3+ signals), computed server-side. Bulk SQL only.
-- `web/static/js/board-v2.js`: Spiral (by tier, Untriaged outermost) or Manual (saved `board_positions`, compressed by a display-only scale `MS` — stored coordinates stay raw) arrangements; layers, colour-by, legend filters, KPI strip, Connections card. Reuses legacy detail panes, context menu, highlights and notes.
-- Legacy SVG board still ships: `localStorage.board_v2 = '0'` or the rail's "Use the old board". Design + lessons: memory `knowledge/signals-module/board-v2-design.md`.
-
-### Board Interactions (legacy board)
-- Double-click zoom from board view
-- Physics freeze saves node positions
-- Click empty space dismisses detail pane (including narratives)
-- Entity toggle: click entity chip again to unhighlight board nodes
-- Global keyword search bar with pills in board view
+- `web/static/js/board-v2.js` renders; `board.js` keeps the shared actions it calls (highlights, keyword search, context-menu actions, link/merge, notes, drop actions, narrative pane). Spiral (by tier, Untriaged outermost) or Manual (saved `board_positions`, compressed by a display-only scale `MS` — stored coordinates stay raw).
+- Interactions: hover lights neighbours · click opens the detail pane + Connections card · shift-click multi-select · right-click menu · middle-click connects two threads · double-click centres (Manual: on empty space adds a note) · Find box filters names, Enter stacks a signal-text highlight (R10) · drag signals from a thread's detail pane onto a thread to move them, or onto empty space to name a new thread · Full screen (Esc exits) · Timeline docks below.
+- Highlights from other tabs ("Highlight on board" in Threads/Chains/Execution, narrative pane) go through `_addBoardHighlight`; pills render into the rail tray `#bv2-hl`.
+- `GET /api/board` and `GET /api/signals/graph` have no frontend caller since the legacy removal (kept server-side).
+- Design + lessons: memory `knowledge/signals-module/board-v2-design.md`.
 
 ### SQLite Threading
 - DB connections created inside worker threads for resynthesize (avoids cross-thread errors)
 
 ## Planned Improvements
 
-- **Predictions System** (WORKING as of 2026-07-19): Falsifiable second-order effects generated from signals/threads/narratives — "if X, then Y observable via Z by date D." Backend `agents/predictions.py`, frontend `web/static/js/predictions.js`, schema `predictions` + `prediction_evidence`. Predictions tab revived 2026-07-19 (`d10bae2`) with detail in the shared right pane — the earlier "rebuild as ribbon, not tab" note is obsolete. Lifecycle engine (`3c05aae`): date-anchored prompts, 14d-grace expiry sweep, overdue state, auto-resolution suggestions. Evidence matching uses `semantic_candidates()` — MiniLM cosine at `MIN_MATCH_SIMILARITY = 0.50` over `predictions.claim_embedding`, top-5 cap. Raised from 0.45 after an A/B showed the judge calls nearly every 0.45–0.50 pair 'unrelated' (cost with no evidence yield). **Do not revert this to keyword/IDF overlap: measured at 120 signals × 136 predictions, lexical ranking is uncorrelated with topic and no threshold fixes it — IDF is meaningless at this corpus size.** Backfill embeddings with `backfill_prediction_embeddings.py`. Scan/feed fan-out is wired (`/api/signals/scan` drains the `signals.predictions_matched_at` queue via `match_pending_signals_async`); retro-matching is built (Phase 2c, `retro_match_prediction`, called from both generators via `_retro_match_new`). Remaining: narrative scorecards, board ghost nodes.
+- **Predictions System** (WORKING as of 2026-07-19): Falsifiable second-order effects generated from signals/threads/narratives — "if X, then Y observable via Z by date D." Backend `agents/predictions.py`, frontend `web/static/js/predictions.js`, schema `predictions` + `prediction_evidence`. Predictions tab revived 2026-07-19 (`d10bae2`) with detail in the shared right pane — the earlier "rebuild as ribbon, not tab" note is obsolete. Lifecycle engine (`3c05aae`): date-anchored prompts, 14d-grace expiry sweep, overdue state, auto-resolution suggestions. Evidence matching uses `semantic_candidates()` — MiniLM cosine at `MIN_MATCH_SIMILARITY = 0.50` over `predictions.claim_embedding`, top-5 cap. Raised from 0.45 after an A/B showed the judge calls nearly every 0.45–0.50 pair 'unrelated' (cost with no evidence yield). **Do not revert this to keyword/IDF overlap: measured at 120 signals × 136 predictions, lexical ranking is uncorrelated with topic and no threshold fixes it — IDF is meaningless at this corpus size.** Backfill embeddings with `backfill_prediction_embeddings.py`. Scan/feed fan-out is wired (`/api/signals/scan` drains the `signals.predictions_matched_at` queue via `match_pending_signals_async`); retro-matching is built (Phase 2c, `retro_match_prediction`, called from both generators via `_retro_match_new`). Remaining: narrative scorecards. (Board ghost nodes: done — predictions are nodes on the canvas board.)
 
   **The qualitative path is not calibration-scoreable — by construction.** `expected_by` is `today + horizon_days` where the LLM picks `horizon_days` freely (prompt guidance is just "30-180 days realistically"), so deadlines have no external referent — the 14d grace window exists to absorb that. And `confidence` is an ordinal `1-5`, not a probability, so no proper scoring rule applies. The ~174 existing predictions are retroactively unscoreable. This is fine — that path is for linking and narrative evidence, not for a track record. Full spec at `memory/signalvault-predictions-spec.md`.
 

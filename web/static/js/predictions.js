@@ -5,12 +5,9 @@
  *   - Surface 1: _renderPredictionsRibbon(parentKind, parentId, containerEl)
  *     Compact strip injected into signal/thread detail panes.
  *   - Surface 2: Timeline view inside Predictions tab (toggle button + _renderPredictionsTimeline)
- *   - Surface 3: Board overlay mini-panel (_overlayPredictionsOnBoard)
- *     APPROACH: Floating mini-panel (bottom-right of board container), NOT ghost nodes.
- *     Rationale: The board uses D3 force simulation with pinned positions saved to DB.
- *     Injecting synthetic nodes would break position persistence, physics freeze, and
- *     the domain-filter logic that checks real node attributes. A floating panel is
- *     fully decoupled from the D3 graph and cannot corrupt board state.
+ *   - Surface 3 (the board): predictions are nodes in Board v2 (board-v2.js),
+ *     orbiting the thread or signal that spawned them. The old floating panel
+ *     was removed with the legacy SVG board (2026-12-19).
  */
 
 (function () {
@@ -77,7 +74,7 @@
                 // Refresh whichever surfaces are showing this prediction
                 if (document.getElementById('predictions-list')) loadPredictions();
                 if (_activePredictionId === id && typeof openPredictionDetail === 'function') openPredictionDetail(id);
-                if (typeof _overlayPredictionsOnBoard === 'function' && document.getElementById('sig-graph-container')) _overlayPredictionsOnBoard();
+                if (window._bv2Active && typeof loadBoardV2 === 'function') loadBoardV2();  // status changes the node
             })
             .catch(err => {
                 console.error('[predictions] resolve error:', err);
@@ -828,140 +825,6 @@
         // child of the band and must survive the dot paint.
         band.insertAdjacentHTML('beforeend', dotsHtml);
     }
-
-    // ══════════════════════════════════════════════════════════════════════
-    // SURFACE 3: Board Overlay — Floating Mini-Panel
-    //
-    // APPROACH: floating div panel (position:absolute, bottom-right of board
-    // container), NOT ghost nodes injected into the D3 simulation.
-    //
-    // Why NOT ghost nodes:
-    //   1. Board positions are persisted to DB via /api/board/positions.
-    //      Ghost nodes would get their positions saved on drag/physics-freeze,
-    //      corrupting the predictions data with board layout coordinates.
-    //   2. The D3 force simulation's collision/charge forces would push real
-    //      thread nodes apart whenever ghost nodes are present, changing the
-    //      layout on every board render.
-    //   3. Ghost nodes require hooking into renderBoard() which is called
-    //      frequently; any timing error leaves orphaned SVG elements.
-    //   4. The board domain-filter logic reads `d.domain` from node data —
-    //      synthetic nodes lack this field and would throw errors.
-    //
-    // The floating panel approach is zero-risk and fully decoupled from D3.
-    // ══════════════════════════════════════════════════════════════════════
-
-    let _boardPredPanel = null;
-    let _boardPredData = []; // cached board predictions
-
-    /**
-     * Fetch open/confirmed predictions and render the board overlay mini-panel.
-     * Called from loadBoard() after renderBoard() completes.
-     */
-    window._overlayPredictionsOnBoard = async function () {
-        try {
-            const res = await fetch('/api/predictions?board=1'); // board=1 already filters to open+confirmed
-            const json = await res.json();
-            _boardPredData = json.data || [];
-            _renderBoardPredPanel(_boardPredData);
-        } catch (err) {
-            console.warn('[predictions board overlay] fetch error:', err);
-        }
-    };
-
-    /**
-     * Render (or update) the floating predictions panel on the board.
-     * Optionally filtered by threadId when a thread is selected.
-     * @param {Array}       allPreds   All board predictions (pre-fetched)
-     * @param {number|null} threadId   If set, filter to predictions for this thread
-     */
-    function _renderBoardPredPanel(allPreds, threadId) {
-        const container = document.getElementById('sig-graph-container');
-        if (!container) return;
-
-        // Remove existing panel
-        if (_boardPredPanel) { _boardPredPanel.remove(); _boardPredPanel = null; }
-
-        // Filter: if threadId given, show only thread-level predictions for that
-        // thread; otherwise show all open predictions.
-        const filtered = threadId != null
-            ? allPreds.filter(p => p.parent_kind === 'thread' && p.parent_id === threadId)
-            : allPreds.filter(p => p.status === 'open').slice(0, 8);
-
-        const panel = document.createElement('div');
-        panel.id = 'board-pred-panel';
-        _boardPredPanel = panel;
-        panel.style.cssText = [
-            'position:absolute', 'bottom:16px', 'right:16px', 'width:230px',
-            'background:rgba(10,10,10,0.92)', 'border:1px solid rgba(59,130,246,0.3)',
-            'border-radius:10px', 'padding:10px 12px', 'z-index:20', 'pointer-events:all',
-            'box-shadow:0 4px 20px rgba(0,0,0,0.6)', 'max-height:300px', 'overflow-y:auto',
-        ].join(';');
-
-        const title = threadId != null ? 'Predictions for thread' : `Open predictions (${filtered.length})`;
-        const backToAll = threadId != null
-            ? `<span onclick="_boardPredShowAll()" title="Show all open predictions" style="font-size:9px;color:#3b82f6;cursor:pointer;font-weight:600">&larr; All</span>`
-            : '';
-
-        const rows = filtered.length ? filtered.map(p => {
-            const sp = STATUS_PILL[p.status] || STATUS_PILL.open;
-            const date = p.expected_by ? _formatDate(p.expected_by) : '';
-            const claimTrunc = p.claim && p.claim.length > 55 ? p.claim.substring(0, 53) + '…' : (p.claim || '');
-            return `<div class="board-pred-row" data-pred-id="${p.id}"
-                         style="padding:5px 0;border-bottom:1px solid rgba(255,255,255,0.06);cursor:pointer;border-radius:4px"
-                         title="${_escHtml(p.claim)} — open prediction detail"
-                         onmouseenter="this.style.background='rgba(59,130,246,0.08)'" onmouseleave="this.style.background=''">
-                <div style="display:flex;align-items:center;gap:5px">
-                    <span style="color:${sp.dot};font-size:8px;flex-shrink:0">&#9679;</span>
-                    <span style="font-size:10px;color:#d1d5db;flex:1;line-height:1.3">${_escHtml(claimTrunc)}</span>
-                </div>
-                <div style="font-size:9px;color:#6b7280;margin-top:2px;padding-left:13px">${date ? `Due ${date}` : ''}${p.parent_title ? `${date ? ' · ' : ''}from: ${_escHtml(p.parent_title.length > 40 ? p.parent_title.substring(0, 38) + '…' : p.parent_title)}` : ''}</div>
-            </div>`;
-        }).join('')
-        : `<div style="font-size:10px;color:#6b7280;padding:8px 0;line-height:1.4">${threadId != null ? 'No predictions for this thread yet.' : 'No open predictions.'}</div>`;
-
-        panel.innerHTML = `
-            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:8px">
-                <span style="font-size:10px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.05em">&#128302; ${_escHtml(title)}</span>
-                <span style="display:flex;align-items:center;gap:8px">${backToAll}
-                    <span onclick="_clearBoardPredPanel()" title="Hide panel" style="font-size:12px;color:#6b7280;cursor:pointer;line-height:1">&times;</span>
-                </span>
-            </div>
-            ${rows}
-            <div style="margin-top:8px;text-align:right">
-                <span onclick="openPredictionsOverlay()" style="font-size:10px;color:#3b82f6;cursor:pointer;font-weight:600">All predictions &rarr;</span>
-            </div>`;
-
-        // Row click → open prediction detail in the shared pane (event delegation)
-        panel.addEventListener('click', (e) => {
-            const row = e.target.closest('.board-pred-row');
-            if (!row) return;
-            const id = parseInt(row.dataset.predId, 10);
-            if (id && typeof openPredictionDetail === 'function') openPredictionDetail(id);
-        });
-
-        container.style.position = 'relative'; // ensure absolute children are positioned correctly
-        container.appendChild(panel);
-    }
-
-    /**
-     * Update the board panel to show predictions for a specific thread.
-     * Called from openThreadDetail() when on the board tab.
-     */
-    window._updateBoardPredPanelForThread = function (threadId) {
-        if (!_boardPredData.length) return; // overlay not yet loaded — skip
-        _renderBoardPredPanel(_boardPredData, threadId);
-    };
-
-    /** Reset the board panel to show all open predictions (persist, don't hide). */
-    window._boardPredShowAll = function () {
-        if (!_boardPredData.length) return;
-        _renderBoardPredPanel(_boardPredData, null);
-    };
-
-    /** Explicitly hide the board predictions panel (× button). */
-    window._clearBoardPredPanel = function () {
-        if (_boardPredPanel) { _boardPredPanel.remove(); _boardPredPanel = null; }
-    };
 
     // ── Backfill ───────────────────────────────────────────────────────────
 

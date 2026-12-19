@@ -291,7 +291,7 @@ function _toggleKbHints() {
         }
 
     } else if (tab === 'graph') {
-        badge(document.getElementById('board-keyword-search'), 'F', 'tr');
+        badge(document.getElementById('bv2-q'), 'F', 'tr');
 
     } else if (tab === 'causal') {
         badge(document.getElementById('causal-thread-search'), 'F', 'tr');
@@ -301,7 +301,7 @@ function _toggleKbHints() {
 document.addEventListener('keydown', (e) => {
     // Escape from our own search inputs — blur so keyboard nav resumes
     if (e.key === 'Escape' && _sigKbIsVisible()) {
-        const sigInputIds = ['signals-search', 'custom-search-input', 'board-keyword-search', 'causal-thread-search'];
+        const sigInputIds = ['signals-search', 'custom-search-input', 'bv2-q', 'causal-thread-search'];
         if (sigInputIds.includes(document.activeElement?.id)) {
             document.activeElement.blur();
             e.preventDefault();
@@ -357,7 +357,7 @@ document.addEventListener('keydown', (e) => {
 
     // F — focus tab-local filter
     if (kl === 'f') {
-        const map = { raw: 'signals-search', threads: 'signals-search', narratives: 'signals-search', graph: 'board-keyword-search', causal: 'causal-thread-search' };
+        const map = { raw: 'signals-search', threads: 'signals-search', narratives: 'signals-search', graph: 'bv2-q', causal: 'causal-thread-search' };
         const inp = document.getElementById(map[tab]);
         if (inp) { inp.focus(); inp.select(); }
         e.preventDefault(); return;

@@ -598,44 +598,7 @@
                     </div>
                     <!-- Graph subtab -->
                     <div id="board-subtab-graph" style="flex:1;min-height:0;display:flex;flex-direction:column">
-                    <div id="sig-graph-container" style="width:100%;flex:1;position:relative;min-height:0">
-                        <div class="signals-empty" id="signals-graph-empty">
-                            <div style="font-size:32px;margin-bottom:12px">&#128476;</div>
-                            <div>No threads to visualize</div>
-                            <div style="color:var(--text-muted);font-size:12px;margin-top:6px">Run a scan to detect threads, then view connections here.</div>
-                        </div>
-                        <svg id="sig-graph-svg" style="width:100%;height:100%;display:none"></svg>
-                        <div id="sig-graph-back" style="display:none;position:absolute;top:12px;left:12px;z-index:5">
-                            <button onclick="_zoomOutToPatterns()" style="padding:6px 12px;background:var(--bg-tertiary);border:1px solid var(--border);border-radius:6px;color:var(--text-secondary);font-size:11px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:4px;backdrop-filter:blur(8px)">← Back to threads</button>
-                        </div>
-                        <div id="sig-graph-pattern-label" style="display:none;position:absolute;top:12px;left:50%;transform:translateX(-50%);z-index:5;font-size:13px;font-weight:700;color:var(--text-primary);background:var(--bg-primary);padding:4px 12px;border-radius:6px;border:1px solid var(--border)"></div>
-                        <div id="board-filter-bar" style="display:none;position:absolute;top:12px;left:12px;z-index:10;gap:4px;align-items:center;padding:4px 8px;background:rgba(10,10,10,0.85);backdrop-filter:blur(8px);border-radius:8px;border:1px solid var(--border);pointer-events:auto"></div>
-                        <div id="board-search-bar" style="display:none;position:absolute;top:12px;right:12px;z-index:50;gap:6px;align-items:flex-start;flex-direction:column;pointer-events:auto">
-                            <div style="display:flex;gap:6px;align-items:center">
-                                <div style="position:relative;display:flex;align-items:center">
-                                    <input id="board-keyword-search" type="text" placeholder="Search all signals..." onkeydown="if(event.key==='Enter'){_boardKeywordSearch(this.value);this.value=''}else if(event.key==='Escape'){this.value='';this.blur()}" style="width:220px;padding:6px 28px 6px 10px;background:var(--bg-primary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary);font-size:11px;outline:none;backdrop-filter:blur(8px);transition:border-color 0.15s" onfocus="this.style.borderColor='var(--accent)'" onblur="this.style.borderColor='var(--border)'" />
-                                    <span onclick="_boardKeywordSearch(document.getElementById('board-keyword-search').value);document.getElementById('board-keyword-search').value=''" style="position:absolute;right:8px;cursor:pointer;font-size:12px;color:var(--text-muted)" title="Search">🔍</span>
-                                </div>
-                            </div>
-                            <div id="board-highlight-pills" style="display:none;flex-wrap:wrap;gap:4px;max-width:360px;padding:6px 8px;background:rgba(10,10,10,0.85);backdrop-filter:blur(8px);border-radius:8px;border:1px solid var(--border)"></div>
-                        </div>
-                        <div id="sig-graph-controls" style="display:none;position:absolute;bottom:12px;left:12px;right:12px">
-                            <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;justify-content:space-between">
-                                <div style="display:flex;gap:3px;align-items:center">
-                                    <button onclick="_boardAutoLayout()" id="board-autolayout-btn" style="height:26px;padding:0 8px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-secondary);font-size:9px;font-weight:600;cursor:pointer" title="Auto-arrange by domain">🔄 Auto-layout</button>
-                                    <button onclick="_toggleBoardPhysics()" id="board-physics-btn" style="height:26px;padding:0 8px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-muted);font-size:9px;font-weight:600;cursor:pointer" title="Toggle live physics">⚡ Physics</button>
-                                    <button onclick="_graphZoom(1.3)" style="width:26px;height:26px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-secondary);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center" title="Zoom in">+</button>
-                                    <button onclick="_graphZoom(0.7)" style="width:26px;height:26px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-secondary);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center" title="Zoom out">−</button>
-                                    <button onclick="_graphReset()" style="width:26px;height:26px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-secondary);font-size:10px;cursor:pointer;display:flex;align-items:center;justify-content:center" title="Reset zoom">⟲</button>
-                                    <button onclick="toggleGraphFullscreen()" style="width:26px;height:26px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-secondary);font-size:11px;cursor:pointer;display:flex;align-items:center;justify-content:center" title="Fullscreen">⛶</button>
-                                    <button onclick="_bv2UseV2()" style="height:26px;padding:0 8px;border-radius:5px;background:linear-gradient(135deg,var(--accent),var(--purple));border:none;color:#fff;font-size:9px;font-weight:600;cursor:pointer" title="Switch to the new evidence graph board">✨ New board</button>
-                                    <button onclick="_toggleTimeline()" id="board-timeline-btn" style="height:26px;padding:0 8px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-muted);font-size:9px;font-weight:600;cursor:pointer" title="Toggle timeline">📅</button>
-                                </div>
-                                <div id="sig-graph-selection" style="font-size:10px;color:var(--text-muted)"></div>
-                                <button id="sig-brainstorm-btn" onclick="openBrainstormMode()" style="display:none;padding:6px 14px;background:linear-gradient(135deg,var(--accent),var(--purple));border:none;border-radius:6px;color:#fff;font-size:10px;font-weight:600;cursor:pointer">🧠 Brainstorm →</button>
-                            </div>
-                        </div>
-                    </div>
+                    <!-- Board (board-v2.js builds #bv2 here) -->
                     <!-- Timeline strip -->
                     <div id="board-timeline" style="display:none;flex-shrink:0;border-top:1px solid var(--border);background:var(--bg-primary)">
                         <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 12px;cursor:pointer" onclick="_toggleTimeline()">
