@@ -72,11 +72,29 @@ def mark_key_unhealthy(provider, key, error_str, model=None):
     print(f"[health] {provider}/{model or '*'} key ...{hint} cooled down {cooldown}s ({reason})")
 
 
-def mark_model_dead(provider, model):
-    """A 404 means the id is retired — stop spending slots on it this process."""
+_COOLDOWN_MODEL_WALL = 600  # 10 min — 3 keys in a row rate-limited on one model
+_MODEL_WALL_HITS = 3
+
+
+def note_rate_hit(hits, provider, model):
+    """Count a rate-limit for this request; on the 3rd, pause the model on every key.
+
+    Per-key cooldowns alone still leak: with 12 Gemini keys, each new request
+    tries the next 3 not-yet-cooled keys and fails on all of them. Keys are used
+    round-robin, so when 3 in a row are exhausted the rest almost always are too.
+    """
+    n = hits[(provider, model)] = hits.get((provider, model), 0) + 1
+    if n == _MODEL_WALL_HITS:
+        with _health_lock:
+            _key_health[(provider, "*", model)] = time.monotonic() + _COOLDOWN_MODEL_WALL
+        print(f"[health] {provider}/{model} rate-limited on {n} keys — paused on all keys {_COOLDOWN_MODEL_WALL}s")
+
+
+def mark_model_dead(provider, model, reason="404"):
+    """A model-wide failure (404 = retired id) — stop spending slots on it this process."""
     with _health_lock:
         _dead_models.add((provider, model))
-    print(f"[health] {provider}/{model} returned 404 — disabled until restart")
+    print(f"[health] {provider}/{model} failed ({reason}) — disabled until restart")
 
 
 def is_key_healthy(provider, key, model=None):
@@ -86,7 +104,7 @@ def is_key_healthy(provider, key, model=None):
     with _health_lock:
         if model is not None and (provider, model) in _dead_models:
             return False
-        for k in ((provider, hint, model), (provider, hint, None)):
+        for k in ((provider, hint, model), (provider, hint, None), (provider, "*", model)):
             expiry = _key_health.get(k)
             if expiry is None:
                 continue
@@ -218,6 +236,16 @@ PROVIDER_DEFS = OrderedDict([
         # the dense qwen3.5:27b it replaced, with equal or better answers.
         "models": ["qwen3.5:35b-a3b"],
     }),
+    ("claude", {
+        # The user's Claude subscription via headless Claude Code — see
+        # agents/claude_cli.py. Opt-in: CLAUDE_CLI_ENABLED=1. Last in every chain:
+        # the subscription is shared with work, and a quota guard refuses calls
+        # past 50% of the 5-hour / 70% of the 7-day window. Models are CLI aliases
+        # (track the latest version); chains pick per tier — see below.
+        "env_key": "CLAUDE_CLI_ENABLED",
+        "url": None,
+        "models": ["sonnet"],
+    }),
 ])
 
 # Providers whose rate limits are per organization/account, not per key: extra
@@ -226,15 +254,18 @@ PROVIDER_DEFS = OrderedDict([
 # are separate projects, so it keeps full key fan-out.
 _PER_ORG_PROVIDERS = {"groq", "cerebras", "mistral", "openrouter"}
 
+# List chains accept "provider:model" to pin one model for that chain
+# (e.g. "claude:opus"); a bare provider name uses all of PROVIDER_DEFS' models.
+
 # Provider rotation order for regular analyses (saves Gemini quota for briefings)
-REPORT_CHAIN = ["groq", "mistral", "gemini", "openrouter", "ollama"]
+REPORT_CHAIN = ["groq", "mistral", "gemini", "openrouter", "ollama", "claude:sonnet"]
 
 # Gemini-first for intelligence briefings (best structured JSON output)
-BRIEFING_CHAIN = ["gemini", "groq", "mistral", "openrouter", "ollama"]
+BRIEFING_CHAIN = ["gemini", "groq", "mistral", "openrouter", "ollama", "claude:opus"]
 
 # Lightweight chain for classification, extraction, summarization — small/fast models only
 FAST_CHAIN = {
-    "order": ["ollama", "groq", "mistral", "gemini", "openrouter"],
+    "order": ["ollama", "groq", "mistral", "gemini", "openrouter", "claude"],
     "models": {
         # Local 4B answers trivial prompts in ~0.2s with no rate limit.
         "ollama": ["qwen3.5:4b"],
@@ -263,14 +294,16 @@ FAST_CHAIN = {
             "inclusionai/ling-3.0-flash-sante:free",
             "google/gemma-4-26b-a4b-it:free",
         ],
+        "claude": ["haiku"],
     },
 }
 
 # CHEAP_CHAIN: no Gemini — for low-value calls (labels, classification, summaries)
 CHEAP_CHAIN = {
-    "order": ["ollama", "groq", "mistral", "openrouter"],
+    "order": ["ollama", "groq", "mistral", "openrouter", "claude"],
     "models": {
         "ollama": ["qwen3.5:4b"],
+        "claude": ["haiku"],
         "groq": ["openai/gpt-oss-20b"],
         "mistral": ["ministral-3b-latest", "ministral-8b-latest"],
         "openrouter": [
@@ -302,6 +335,9 @@ def _expand_chain(chain):
 
     expanded = []
     for name in order:
+        name, _, pinned = name.partition(":")
+        if pinned:
+            model_override = {**model_override, name: [pinned]}
         defn = PROVIDER_DEFS.get(name)
         if not defn:
             continue
@@ -560,8 +596,37 @@ def _generate_text_live(prompt, timeout=60, chain=None, caller=None, json_mode=F
             skipped_unhealthy += 1
             continue
 
+        # Claude subscription quota guard — checked here, not via the cooldown
+        # machinery, so it re-opens the moment the usage window rolls over.
+        if provider == "claude":
+            from agents import claude_cli
+            guard = claude_cli.usage_status()
+            if not guard["allowed"]:
+                print(f"[llm] {model_id} skipped — {guard['blocked_reason']}")
+                continue
+
         try:
-            if provider == "gemini":
+            if provider == "claude":
+                from agents import claude_cli
+                try:
+                    text, info = claude_cli.call(prompt, model=p["model"], timeout=timeout, json_mode=json_mode)
+                except claude_cli.QuotaGuardBlocked as e:
+                    # Another thread's call pushed usage over the line since the
+                    # check above. Not a provider fault: no cooldown.
+                    print(f"[llm] {model_id} skipped — {e}")
+                    continue
+                if not text.strip():
+                    raise RuntimeError("empty content")  # before close: later providers reuse http
+                http.close()
+                resolved = info["model"]
+                print(f"[llm] ✓ claude/{resolved} {info['duration_ms']}ms "
+                      f"[{info['input_tokens']}→{info['output_tokens']} tok, ${info['cost_usd'] or 0:.4f} list]")
+                log_llm_call(provider, resolved, "subscription", "success", caller=caller,
+                             input_tokens=info["input_tokens"], output_tokens=info["output_tokens"],
+                             thinking_tokens=info["thinking_tokens"], cached_tokens=info["cached_tokens"],
+                             duration_ms=info["duration_ms"], cost_usd=info["cost_usd"])
+                return (normalize_citations(text) if not json_mode else text), f"claude/{resolved}"
+            elif provider == "gemini":
                 with gemini_lock:
                     genai.configure(api_key=key)
                     model = genai.GenerativeModel(p["model"])
@@ -618,7 +683,7 @@ def _generate_text_live(prompt, timeout=60, chain=None, caller=None, json_mode=F
                     print(f"[llm] {model_id} (key …{key_hint}) rate limited {_dur}ms — trying next key")
                     log_llm_call(provider, p["model"], key_hint, "rate_limited", error="429", caller=caller, duration_ms=_dur)
                     mark_key_unhealthy(provider, key, "429", model=p["model"])
-                    model_rl_hits[(provider, p["model"])] = model_rl_hits.get((provider, p["model"]), 0) + 1
+                    note_rate_hit(model_rl_hits, provider, p["model"])
                     continue
                 elif resp.status_code == 402:
                     # Payment required — whole provider is unusable on this account
@@ -648,7 +713,7 @@ def _generate_text_live(prompt, timeout=60, chain=None, caller=None, json_mode=F
                 print(f"[llm] {model_id} (key …{key_hint}) rate limited — trying next key")
                 log_llm_call(provider, p["model"], key_hint, "rate_limited", error=err_str[:200], caller=caller)
                 mark_key_unhealthy(provider, key, err_str, model=p["model"])
-                model_rl_hits[(provider, p["model"])] = model_rl_hits.get((provider, p["model"]), 0) + 1
+                note_rate_hit(model_rl_hits, provider, p["model"])
             elif provider == "gemini" and ("400" in err_str or "schema" in err_str.lower() or "constraint" in err_str.lower() or "RepeatedComposite" in err_str or "thought_signature" in err_str):
                 # [B] Gemini schema error in structured output mode — retry without json_mode
                 print(f"[llm] {model_id} (key …{key_hint}) schema rejected — retrying as plain text")
@@ -692,7 +757,7 @@ def _generate_text_live(prompt, timeout=60, chain=None, caller=None, json_mode=F
                     # Timeouts count too — an overloaded model often hangs instead of
                     # 503ing, and with 12 Gemini keys that's up to 12 x timeout per call.
                     mark_key_unhealthy(provider, key, err_str, model=p["model"])
-                    model_rl_hits[(provider, p["model"])] = model_rl_hits.get((provider, p["model"]), 0) + 1
+                    note_rate_hit(model_rl_hits, provider, p["model"])
             continue
 
     http.close()

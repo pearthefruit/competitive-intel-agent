@@ -389,6 +389,21 @@ async function refreshUsageBadge() {
             });
         }
 
+        // Claude subscription (backup provider) — real account usage windows, shared with work
+        const cs = data.claude_subscription;
+        if (cs && cs.enabled) {
+            html += '<div class="llm-usage-divider"></div>';
+            html += '<div style="color:var(--accent);font-weight:600;margin-bottom:4px">Claude Subscription</div>';
+            const pct = v => v == null ? '—' : `${Math.round(v * 100)}%`;
+            const color = (v, max) => v == null ? '' : v >= max ? '#ef4444' : v >= max * 0.8 ? '#f59e0b' : '#16a34a';
+            const resets = ts => ts ? ` <span style="color:var(--text-muted)">· resets ${new Date(ts * 1000).toLocaleString([], {weekday: 'short', hour: 'numeric', minute: '2-digit'})}</span>` : '';
+            html += `<div class="llm-usage-row"><span>5-hour window</span><span class="cnt" style="color:${color(cs.five_hour, cs.max_5h)}">${pct(cs.five_hour)} / ${pct(cs.max_5h)}${resets(cs.five_hour_resets_at)}</span></div>`;
+            html += `<div class="llm-usage-row"><span>7-day window</span><span class="cnt" style="color:${color(cs.seven_day, cs.max_7d)}">${pct(cs.seven_day)} / ${pct(cs.max_7d)}${resets(cs.seven_day_resets_at)}</span></div>`;
+            if (!cs.available) html += '<div class="llm-usage-row error"><span>claude CLI not on PATH</span></div>';
+            else if (!cs.allowed) html += `<div class="llm-usage-row error"><span>Paused — ${escHtml(cs.blocked_reason)}</span></div>`;
+            if (cs.checked_at) html += `<div style="color:var(--text-muted);font-size:11px">as of ${new Date(cs.checked_at * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})} (updates on each Claude call)</div>`;
+        }
+
         // Per-caller breakdown — which functions are making LLM calls
         const callers = (t.by_caller || []);
         if (callers.length) {

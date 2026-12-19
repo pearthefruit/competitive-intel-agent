@@ -38,3 +38,4 @@ backfill_log.txt
 
 # One-off recovery dumps from data migrations/purges
 purged_evidence_*.json
+.claude_usage.json

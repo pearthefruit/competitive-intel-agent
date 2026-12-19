@@ -598,6 +598,9 @@ def _migrate_db(conn):
         ("llm_usage", "duration_ms", "INTEGER"),
         ("llm_usage", "thinking_tokens", "INTEGER"),
         ("llm_usage", "cached_tokens", "INTEGER"),
+        # List-price equivalent reported by the Claude CLI. Not money charged on a
+        # subscription — a measure of how much quota a call consumed.
+        ("llm_usage", "cost_usd", "REAL"),
         ("documents", "source_url", "TEXT"),
         ("documents", "sender", "TEXT"),
         ("documents", "source_doc_id", "INTEGER REFERENCES source_documents(id)"),
@@ -778,13 +781,13 @@ def init_db(db_path="intel.db"):
 
 def log_llm_call(provider, model, key_hint, status, error=None, caller=None,
                   input_tokens=None, output_tokens=None, thinking_tokens=None,
-                  cached_tokens=None, duration_ms=None, db_path="intel.db"):
+                  cached_tokens=None, duration_ms=None, cost_usd=None, db_path="intel.db"):
     """Log an LLM API call for usage tracking."""
     try:
         conn = get_connection(db_path)
         conn.execute(
-            "INSERT INTO llm_usage (provider, model, key_hint, status, error, caller, input_tokens, output_tokens, thinking_tokens, cached_tokens, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (provider, model, key_hint, status, error, caller, input_tokens, output_tokens, thinking_tokens, cached_tokens, duration_ms),
+            "INSERT INTO llm_usage (provider, model, key_hint, status, error, caller, input_tokens, output_tokens, thinking_tokens, cached_tokens, duration_ms, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (provider, model, key_hint, status, error, caller, input_tokens, output_tokens, thinking_tokens, cached_tokens, duration_ms, cost_usd),
         )
         conn.commit()
         conn.close()

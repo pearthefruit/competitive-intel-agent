@@ -10,7 +10,7 @@ A competitive intelligence platform that scrapes, classifies, and analyzes compa
 
 - **Backend:** Python, Flask, SQLite (WAL mode)
 - **Frontend:** Single-page app in vanilla JS (no framework), Jinja2 template (`web/templates/base.html`)
-- **AI:** Multi-provider rotation (Groq, Mistral, Gemini, OpenRouter, plus local Ollama when `OLLAMA_ENABLED=1`: `qwen3.5:4b` leads FAST/CHEAP, `qwen3.5:35b-a3b` is the last REPORT/BRIEFING fallback, thinking disabled via `reasoning_effort: none`; Cerebras is 402/disabled) with automatic fallback, per-model cooldowns, and a response cache (`llm_cache`; `SIGNALVAULT_DEMO=1` replays it on every chain). Free tiers shrink fast — re-audit model ids when failures spike (see memory `signalvault-llm-provider-config`). Chains: `REPORT_CHAIN` (capable models), `BRIEFING_CHAIN` (Gemini-first for structured JSON), `FAST_CHAIN` (8B-14B models for classification/extraction/query generation).
+- **AI:** Multi-provider rotation (Groq, Mistral, Gemini, OpenRouter, plus local Ollama when `OLLAMA_ENABLED=1`: `qwen3.5:4b` leads FAST/CHEAP, `qwen3.5:35b-a3b` is the last REPORT/BRIEFING fallback, thinking disabled via `reasoning_effort: none`; Cerebras is 402/disabled; and last in every chain, the user's **Claude subscription** via headless Claude Code when `CLAUDE_CLI_ENABLED=1` — Haiku for FAST/CHEAP, Sonnet for REPORT, Opus for BRIEFING; see `agents/claude_cli.py`) with automatic fallback, per-model cooldowns, and a response cache (`llm_cache`; `SIGNALVAULT_DEMO=1` replays it on every chain). Free tiers shrink fast — re-audit model ids when failures spike (see memory `signalvault-llm-provider-config`). Chains: `REPORT_CHAIN` (capable models), `BRIEFING_CHAIN` (Gemini-first for structured JSON), `FAST_CHAIN` (8B-14B models for classification/extraction/query generation).
 - **Scraping:** httpx + BeautifulSoup + trafilatura, SEC EDGAR, USPTO patents, Reddit RSS, HackerNews, YouTube transcripts, Google News RSS, Blind, TikTok (yt-dlp), 1Point3Acres
 - **ML:** scikit-learn TF-IDF for signal classification (no external API)
 - **CLI:** Click-based (`main.py`), also serves web UI via `python main.py web --port 5001`
@@ -220,7 +220,20 @@ CEREBRAS_API_KEY
 MISTRAL_API_KEY
 OPENROUTER_API_KEY  # Free-tier models
 USPTO_API_KEY       # Falls back to PATENTSVIEW_API_KEY
+CLAUDE_CLI_ENABLED  # 1 = Claude subscription as last-resort provider (needs `claude` on PATH, logged in)
+CLAUDE_MAX_5H       # Quota guard: stop calling Claude at this share of the 5-hour window (0.50)
+CLAUDE_MAX_7D       # ...or of the 7-day window (0.70). Subscription is shared with work.
 ```
+
+### Claude subscription backup (`agents/claude_cli.py`)
+
+- Runs `claude -p` with no tools/MCP/skills/settings and an empty temp cwd (no CLAUDE.md leaks in; ~900 tokens fixed overhead per call). Prompt goes over stdin (Windows 32k arg limit). **Never add `--bare`** — it skips OAuth and only accepts an API key, i.e. cannot use the subscription. `ANTHROPIC_API_KEY` is stripped from the child env.
+- **Quota guard:** `--output-format stream-json` emits a `rate_limit_event` with the account's real 5-hour / 7-day utilization. Latest snapshot is kept in `.claude_usage.json` (gitignored; OneDrive syncs it, so Mac and Windows share it — same subscription). Calls are skipped (no cooldown) once over threshold; a window past its `resetsAt` counts as 0. Snapshot is only as fresh as the last Claude call, so a batch can overshoot by one call.
+- Overage is disabled on the account: hitting a limit means refusals, never charges. `cost_usd` in `llm_usage` is list-price equivalent — a quota measure only.
+- List chains accept `"provider:model"` (e.g. `"claude:opus"`) to pin a model for that chain.
+- Timeout floor 120s: a 10-job classify batch takes 26–34s on Haiku.
+- **Measured 2026-12-13:** 50 real job classifications on Haiku moved the 5-hour window ≤1 point ($0.035 list). Re-measure with `python claude_usage_probe.py [--batches N] [--model sonnet]` (writes nothing to the DB).
+- Not covered: chat (uses Gemini function calling directly, not `generate_text`).
 
 ## Legacy Notes
 

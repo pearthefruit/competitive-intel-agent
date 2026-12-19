@@ -611,6 +611,8 @@ def create_app(db_path="intel.db"):
     def llm_usage():
         from db import get_llm_usage_stats
         stats = get_llm_usage_stats(db_path)
+        from agents.claude_cli import usage_status
+        stats["claude_subscription"] = usage_status()
         return jsonify(stats)
 
     @app.route("/api/llm-health")

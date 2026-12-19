@@ -9,7 +9,7 @@ import threading
 import httpx
 import google.generativeai as genai
 
-from agents.llm import gemini_lock, is_key_healthy, mark_key_unhealthy
+from agents.llm import gemini_lock, is_key_healthy, mark_key_unhealthy, mark_model_dead, note_rate_hit
 from db import init_db, get_connection
 from agents.collect import collect
 from agents.classify import classify
@@ -201,8 +201,12 @@ CHAT_PROVIDERS = [
     {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3-flash-preview"},
     {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3.5-flash"},
     {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3.6-flash"},
-    {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-2.5-flash-lite"},
+    # gemini-2.5-flash-lite removed 2026-12-10: 404 "no longer available" (336 wasted attempts in one day).
     {"name": "gemini", "env_key": "GEMINI_API_KEYS", "url": None, "model": "gemini-3.1-flash-lite"},
+    # --- Local Ollama (opt-in via OLLAMA_ENABLED=1; no quota, ~1-2s tool calls on the M5 Max) ---
+    # Ahead of Groq/Mistral: their free tiers 413 on the chat's tool-heavy prompts.
+    {"name": "ollama", "env_key": "OLLAMA_ENABLED", "url": "http://localhost:11434/v1/chat/completions",
+     "model": "qwen3.5:35b-a3b", "extra_body": {"reasoning_effort": "none"}},
     # --- Groq ---
     {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "openai/gpt-oss-120b"},
     {"name": "groq", "env_key": "GROQ_API_KEY", "url": "https://api.groq.com/openai/v1/chat/completions", "model": "qwen/qwen3.8-27b"},
@@ -297,10 +301,16 @@ class ChatLLM:
         """
         errors = []
         skipped_unhealthy = 0
+        model_rl_hits = {}  # (provider, model) -> rate-limit count this turn
         for p in self.providers:
             # Skip keys in cooldown
             if not is_key_healthy(p["name"], p["key"], p["model"]):
                 skipped_unhealthy += 1
+                continue
+            # Quota walls are usually shared across keys: after 3 rate-limits on one
+            # model, stop burning the remaining keys on it (12 Gemini keys x 5 models
+            # otherwise means up to 60 doomed attempts per turn).
+            if model_rl_hits.get((p["name"], p["model"]), 0) >= 3:
                 continue
 
             try:
@@ -309,6 +319,10 @@ class ChatLLM:
                     result = self._chat_gemini(p, messages, tools, force_tools=force_tools)
                 else:
                     result = self._chat_openai(p, messages, tools, force_tools=force_tools)
+                # An empty turn (no text, no tool calls) would end the chat loop
+                # silently — treat it as a provider failure and try the next one.
+                if not (result.get("tool_calls") or (result.get("content") or "").strip()):
+                    raise RuntimeError("empty response (no text, no tool calls)")
                 tc_count = len(result.get("tool_calls") or [])
                 in_tok = result.pop("_input_tokens", None)
                 out_tok = result.pop("_output_tokens", None)
@@ -334,6 +348,23 @@ class ChatLLM:
                 from db import log_llm_call
                 key_hint = p["key"][-4:] if len(p["key"]) >= 4 else "****"
 
+                # Model-wide failures: identical on every key, so disable the model
+                # for all keys instead of retrying it key by key, turn after turn.
+                #  - 404 / "no longer available": retired model id
+                #  - thought_signature: newer Gemini models can't do multi-turn tool
+                #    calls through the deprecated google.generativeai SDK
+                if (error_str.startswith("404") or "no longer available" in error_lower
+                        or "thought_signature" in error_lower):
+                    log_llm_call(p["name"], p["model"], key_hint, "error", error=error_str[:200], caller="chat")
+                    mark_model_dead(p["name"], p["model"],
+                                    reason="thought_signature" if "thought_signature" in error_lower else "404")
+                    continue
+                # Ollama app not running: cool down rather than retry every turn
+                if p["name"] == "ollama" and isinstance(e, httpx.ConnectError):
+                    log_llm_call(p["name"], p["model"], key_hint, "error", error=error_str[:200], caller="chat")
+                    mark_key_unhealthy(p["name"], p["key"], error_str, model=p["model"])
+                    continue
+
                 # Rate limit detection (check FIRST — TPM/RPM errors contain
                 # "token" and "limit" which would false-match context overflow)
                 is_rate = ("429" in error_str
@@ -347,6 +378,7 @@ class ChatLLM:
                 if is_rate:
                     log_llm_call(p["name"], p["model"], key_hint, "rate_limited", error=error_str[:200], caller="chat")
                     mark_key_unhealthy(p["name"], p["key"], error_str, model=p["model"])
+                    note_rate_hit(model_rl_hits, p["name"], p["model"])
                     continue
 
                 # Context overflow — propagate so caller can trim
@@ -371,6 +403,7 @@ class ChatLLM:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "required" if force_tools else "auto"
+        body.update(provider.get("extra_body") or {})
 
         headers = {
             "Authorization": f"Bearer {provider['key']}",
