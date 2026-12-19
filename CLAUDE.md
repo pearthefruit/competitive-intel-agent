@@ -257,7 +257,12 @@ Five-tab intelligence monitoring workspace: Signals -> Threads -> Narratives -> 
 - Minimum 6 signals required (raised from 3)
 - Post-LLM validation drops sub-threads with <2 signals
 
-### Board Interactions
+### Board v2 (canvas knowledge graph, default since 2026-12-19)
+- `GET /api/board/graph` (`agents/board_graph.py`): typed nodes (`n:` narrative, `t:` thread, `e:` entity keyed by value, `p:` prediction, `s:` unassigned signal) and directed links `[src, tgt, rel, extra]` — `part of`, `mentioned in`, `spawned`, `evidence` (stance counts), `linked`. Thread **evidence tier** = min(3, in narrative + has predictions + linked + 3+ signals), computed server-side. Bulk SQL only.
+- `web/static/js/board-v2.js`: Spiral (by tier, Untriaged outermost) or Manual (saved `board_positions`, compressed by a display-only scale `MS` — stored coordinates stay raw) arrangements; layers, colour-by, legend filters, KPI strip, Connections card. Reuses legacy detail panes, context menu, highlights and notes.
+- Legacy SVG board still ships: `localStorage.board_v2 = '0'` or the rail's "Use the old board". Design + lessons: memory `knowledge/signals-module/board-v2-design.md`.
+
+### Board Interactions (legacy board)
 - Double-click zoom from board view
 - Physics freeze saves node positions
 - Click empty space dismisses detail pane (including narratives)

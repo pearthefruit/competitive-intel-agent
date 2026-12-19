@@ -105,6 +105,7 @@ function _clearBoardHighlight() {
     _renderHighlightPills();
     const countEl = document.getElementById('board-search-count');
     if (countEl) countEl.textContent = '';
+    if (window._bv2OnHighlights) window._bv2OnHighlights();
 }
 
 let _hlOriginalPositions = {}; // {nodeId: {x, y}} — saved before clustering
@@ -112,6 +113,8 @@ let _hlClusterAnim = null;
 let _hlOriginalZoom = null; // saved zoom transform before auto-fit
 
 function _applyBoardHighlights() {
+    // Board v2 draws highlights itself (canvas); nothing below applies to it.
+    if (window._bv2Active && typeof _bv2OnHighlights === 'function') { _bv2OnHighlights(); return; }
     // Compute union of all highlighted thread IDs
     const unionIds = new Set();
     _boardHighlights.forEach(h => h.threadIds.forEach(id => unionIds.add(id)));
@@ -457,6 +460,7 @@ function _renderHighlightPills() {
         tray.innerHTML = '';
         tray.style.display = 'none';
         if (sel) sel.innerHTML = '';
+        if (window._bv2MirrorPills) window._bv2MirrorPills();
         return;
     }
     tray.style.display = 'flex';
@@ -508,6 +512,8 @@ function _renderHighlightPills() {
     html += `<span onclick="_clearBoardHighlight();document.getElementById('board-keyword-search').value=''" style="display:inline-flex;align-items:center;gap:3px;padding:3px 8px;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);border-radius:12px;font-size:10px;color:#ef4444;font-weight:600;cursor:pointer;white-space:nowrap" title="Clear all highlights">✕ Clear</span>`;
     tray.innerHTML = html;
     if (sel) sel.innerHTML = `<span style="color:var(--text-muted)">${_boardHighlights.length} filter${_boardHighlights.length > 1 ? 's' : ''} · ${unionIds.size} threads</span>`;
+    // Board v2 shows the same pills (same buttons) in its rail
+    if (window._bv2MirrorPills) window._bv2MirrorPills();
 }
 
 function _getHighlightedThreadIds() {
@@ -1627,6 +1633,11 @@ let _expandedNarratives = new Set(); // narrative IDs that are expanded to show 
 function loadBoard() {
     // Restore Board subtab (Graph | Chains) — defined in chains.js
     if (typeof _restoreBoardSubtab === 'function') _restoreBoardSubtab();
+
+    // Board v2 (canvas knowledge graph, board-v2.js) is the default. This legacy
+    // SVG board stays reachable via "Use the old board" until v2 reaches parity.
+    if (typeof loadBoardV2 === 'function' && localStorage.getItem('board_v2') !== '0') { loadBoardV2(); return; }
+    if (typeof _bv2ShowLegacy === 'function') _bv2ShowLegacy();
 
     // Collapse detail pane in board view for full width
     const detailPane = document.getElementById('signals-detail');

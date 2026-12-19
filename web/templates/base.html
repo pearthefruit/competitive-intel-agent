@@ -628,6 +628,7 @@
                                     <button onclick="_graphZoom(0.7)" style="width:26px;height:26px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-secondary);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center" title="Zoom out">−</button>
                                     <button onclick="_graphReset()" style="width:26px;height:26px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-secondary);font-size:10px;cursor:pointer;display:flex;align-items:center;justify-content:center" title="Reset zoom">⟲</button>
                                     <button onclick="toggleGraphFullscreen()" style="width:26px;height:26px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-secondary);font-size:11px;cursor:pointer;display:flex;align-items:center;justify-content:center" title="Fullscreen">⛶</button>
+                                    <button onclick="_bv2UseV2()" style="height:26px;padding:0 8px;border-radius:5px;background:linear-gradient(135deg,var(--accent),var(--purple));border:none;color:#fff;font-size:9px;font-weight:600;cursor:pointer" title="Switch to the new evidence graph board">✨ New board</button>
                                     <button onclick="_toggleTimeline()" id="board-timeline-btn" style="height:26px;padding:0 8px;border-radius:5px;background:var(--bg-tertiary);border:1px solid var(--border);color:var(--text-muted);font-size:9px;font-weight:600;cursor:pointer" title="Toggle timeline">📅</button>
                                 </div>
                                 <div id="sig-graph-selection" style="font-size:10px;color:var(--text-muted)"></div>
@@ -941,6 +942,7 @@
     <script src="{{ url_for('static', filename='js/narratives.js') }}"></script>
     <script src="{{ url_for('static', filename='js/app.js') }}"></script>
     <script src="{{ url_for('static', filename='js/board.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/board-v2.js') }}"></script>
     <script src="{{ url_for('static', filename='js/thread-lab.js') }}"></script>
     <script src="{{ url_for('static', filename='js/signals.js') }}"></script>
     <script src="{{ url_for('static', filename='js/brainstorm.js') }}"></script>

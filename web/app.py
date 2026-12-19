@@ -5423,6 +5423,18 @@ Return ONLY the JSON."""
 
     # ===================== BOARD =====================
 
+    @app.route("/api/board/graph", methods=["GET"])
+    def board_graph_api():
+        """Board v2: typed knowledge graph (threads, narratives, bridge entities,
+        predictions, unassigned signals) with directed, named links. See
+        agents/board_graph.py for the payload shape."""
+        from agents.board_graph import build_board_graph
+        conn = get_connection(db_path)
+        try:
+            return jsonify(build_board_graph(conn))
+        finally:
+            conn.close()
+
     @app.route("/api/board", methods=["GET"])
     def board_state_api():
         """Get full board state: positions, notes, threads, narratives, connections."""
